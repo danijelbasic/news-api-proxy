@@ -78,7 +78,7 @@ export default {
 		if (cached && now - cached.timestamp < CACHE_TTL_MS) {
 			articlesList = cached.articles;
 		} else {
-			const upstream = new URL('https://newsapi.org/v2/top-headlines');
+			const upstream = new URL(env.NEWSAPI_URL);
 			if (q) upstream.searchParams.set('q', q);
 			upstream.searchParams.set('country', country);
 			upstream.searchParams.set('category', category);
