@@ -39,6 +39,32 @@ function jsonResponse(payload, corsHeaders, cacheStatus) {
 	});
 }
 
+function buildWsrvUrl(rawUrl, width) {
+	const height = Math.round((width * 9) / 16);
+	const proxy = new URL('https://wsrv.nl');
+	proxy.searchParams.set('url', rawUrl);
+	proxy.searchParams.set('w', String(width));
+	proxy.searchParams.set('h', String(height));
+	proxy.searchParams.set('fit', 'cover'); // Crop cleanly to 16:9
+	proxy.searchParams.set('output', 'webp'); // Modern compressed format
+	proxy.searchParams.set('q', '80'); // 80% quality
+	return proxy.toString();
+}
+
+function buildResponsiveImage(rawUrl) {
+	if (!rawUrl || !rawUrl.startsWith('http')) {
+		return { image: '', srcset: '' };
+	}
+
+	const url400 = buildWsrvUrl(rawUrl, 400);
+	const url800 = buildWsrvUrl(rawUrl, 800);
+
+	return {
+		image: url800,
+		srcset: `${url400} 400w, ${url800} 800w`,
+	};
+}
+
 export default {
 	async fetch(request, env) {
 		const origin = request.headers.get('Origin') || '';
@@ -105,7 +131,7 @@ export default {
 					title: a.title,
 					description: a.description,
 					url: a.url,
-					image: a.urlToImage,
+					...buildResponsiveImage(a.urlToImage),
 					source: a.source?.name,
 					publishedAt: a.publishedAt,
 				}));
