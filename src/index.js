@@ -57,11 +57,12 @@ function buildResponsiveImage(rawUrl) {
 	}
 
 	const url400 = buildWsrvUrl(rawUrl, 400);
+	const url600 = buildWsrvUrl(rawUrl, 600);
 	const url800 = buildWsrvUrl(rawUrl, 800);
 
 	return {
 		image: url800,
-		srcset: `${url400} 400w, ${url800} 800w`,
+		srcset: `${url400} 400w, ${url600} 600w, ${url800} 800w`,
 	};
 }
 
