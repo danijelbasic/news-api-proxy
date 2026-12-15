@@ -29,7 +29,9 @@
 	 * https://developers.cloudflare.com/workers/configuration/secrets/
 	 */
 	"vars": {
-		"NEWSAPI_URL": "https://newsapi.org/v2/top-headlines"
+		"NEWSAPI_URL": "https://newsapi.org/v2/top-headlines",
+		// Kill switch: any value other than "true" makes the Worker return an empty 200
+		"NEWS_ENABLED": "true"
 	}
 	/**
 	 * Static Assets
