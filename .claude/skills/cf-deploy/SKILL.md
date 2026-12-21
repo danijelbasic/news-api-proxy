@@ -24,7 +24,7 @@ Flags below were checked against Wrangler 4.171. If `npx wrangler --version` rep
    - `NEWS_ENABLED` must **not** be present. A secret with the same name as a var makes `wrangler deploy` fail (CLAUDE.md). Tell the user to delete it with `npx wrangler secret delete NEWS_ENABLED`.
 4. **Kill switch.** Read `NEWS_ENABLED` under `vars` in `wrangler.jsonc` and report its value. Anything other than `"true"` means the deployed Worker returns empty 200s. That isn't a failure, but say it plainly in the summary.
 5. **Build check.** `npx wrangler deploy --dry-run` must succeed. This compiles and checks the Worker without uploading it.
-6. Skip `npm test`. `test/index.spec.js` is still the Hello World template and fails by design (CLAUDE.md). Mention that tests were skipped.
+6. **Tests.** `npx vitest run` must pass. The tests stub NewsAPI, so they cost no quota.
 
 ## 2. Confirm
 

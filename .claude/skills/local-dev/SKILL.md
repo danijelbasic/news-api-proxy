@@ -16,9 +16,15 @@ Work from the repo root. The NewsAPI Developer quota is 100 requests/day, so mak
    ```
    If the result is `missing`, stop. Tell the user to create `.dev.vars` with `NEWSAPI_KEY=<their key>` (README, "Local Development" step 2). Never `cat` or echo `.dev.vars`.
 3. Check the kill switch override: `grep -q '^NEWS_ENABLED=' .dev.vars && echo set`. If it is set, warn that it overrides `NEWS_ENABLED` in `wrangler.jsonc` and should be removed (see CLAUDE.md).
-4. Check the port: `lsof -nP -iTCP:8787 -sTCP:LISTEN`. If something is already listening, don't start a second server. Skip to step 3 and smoke-test the running one.
+4. Check the port: `lsof -nP -iTCP:8787 -sTCP:LISTEN`. If something is already listening, don't start a second server. Run the tests (step 2), then skip to step 4 and smoke-test the running one.
 
-## 2. Start the server
+## 2. Run the tests
+
+Run `npx vitest run`. It takes about a second and uses no NewsAPI quota (upstream is stubbed). Note the pass/fail count and the names of any failing tests for the report.
+
+Don't stop on failures: start the server anyway, because a common reason to run it is to debug a failing test. A failure here does mean the code isn't ready to deploy (the cf-deploy skill and the required `test` check on PRs both block on it).
+
+## 3. Start the server
 
 Run `npx wrangler dev` with the Bash tool's `run_in_background: true`, so it keeps running after this turn. Write down the task id it returns.
 
@@ -28,7 +34,7 @@ until curl -s -o /dev/null http://127.0.0.1:8787 -X OPTIONS; do sleep 1; done
 ```
 If it isn't ready by the timeout, read the background task's output and report the wrangler error.
 
-## 3. Smoke test
+## 4. Smoke test
 
 1. `curl -si -X OPTIONS http://127.0.0.1:8787`: expect `204` and `Access-Control-Allow-Origin` (no upstream call).
 2. `curl -si "http://127.0.0.1:8787?category=technology&country=us"`: expect `200` JSON and `X-News-Cache: MISS` (`HIT` if this server was already warm).
@@ -40,10 +46,11 @@ How to read the results:
 - A `200` with an **empty body** means the kill switch is active (`NEWS_ENABLED` is not `"true"`, or `NEWSAPI_KEY` is missing at runtime). Report it as that, not as a crash.
 - A `502` means the upstream call failed. Show the `details` field (e.g. invalid key or rate limit).
 
-## 4. Report
+## 5. Report
 
 Tell the user:
 - the URL: `http://127.0.0.1:8787`
-- pass/fail for each check
+- the test result (passed count, or the failing test names)
+- pass/fail for each smoke-test check
 - how to stop it: TaskStop with the background task id (only the server this skill started), or Ctrl-C if they run it themselves with `! npm run dev`
 - for debugging, the Local Explorer: `http://127.0.0.1:8787/cdn-cgi/local/explorer/api` (see AGENTS.md)
