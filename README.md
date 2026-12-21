@@ -4,7 +4,7 @@ A lightweight Cloudflare Worker proxy for [NewsAPI.org](https://newsapi.org), bu
 
 ## Features
 - **Secret protection:** Keeps `NEWSAPI_KEY` server-side via Cloudflare Worker Secrets (`.dev.vars` locally).
-- **In-memory caching:** Caches upstream NewsAPI responses by `(country, category, q)` for **30 minutes** to stay well within NewsAPI's 100-requests/day Developer quota.
+- **In-memory caching:** Caches upstream NewsAPI responses by `(country, category)` for **30 minutes** to stay well within NewsAPI's 100-requests/day Developer quota.
 - **Built-in pagination:** Slices cached results by `page` and `pageSize` without consuming extra upstream API requests.
 - **Responsive WebP image optimization:** Wraps image URLs with [wsrv.nl](https://wsrv.nl) to generate `400w`, `600w`, and `800w` `16:9` WebP `srcset` variants.
 - **CORS support:** Allows requests from `localhost`, `127.0.0.1`, `*.aem.page`, and `*.aem.live`.
@@ -73,8 +73,7 @@ A lightweight Cloudflare Worker proxy for [NewsAPI.org](https://newsapi.org), bu
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `category` | `technology` | One of `business`, `entertainment`, `general`, `health`, `science`, `sports`, `technology` |
-| `country` | `us` | 2-letter ISO country code (e.g., `us`, `gb`, `ca`, `au`, `de`, `fr`, `in`, `it`, `jp`, `br`) |
-| `q` | `""` | Optional keyword filter (max 50 characters) |
+| `country` | `us` | One of `us`, `gb`, `ca`, `au`, `in`, `de`, `fr`, `it`, `jp`, `br`; anything else falls back to `us` |
 | `page` | `1` | 1-indexed page number |
 | `pageSize` | `8` | Articles per page (`1`–`24`) |
 
