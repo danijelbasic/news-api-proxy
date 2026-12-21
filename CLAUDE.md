@@ -17,7 +17,7 @@ A single-file Cloudflare Worker (`src/index.js`, plain JS, no build step) that p
 
 There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, semicolons, printWidth 140.
 
-`test/index.spec.js` still contains the Wrangler "Hello World" template and does not test this Worker's real behavior, so expect it to fail until it is rewritten.
+`test/index.spec.js` covers the kill switch, CORS, input normalization, pagination, transformation, caching (TTL via fake `Date`) and upstream failures. It stubs upstream calls with `vi.spyOn(globalThis, 'fetch')`, so tests never call NewsAPI, and re-imports the Worker in `beforeEach` so each test starts with an empty module-level cache. `npm test` starts Vitest in watch mode; use `npx vitest run` for a single run.
 
 ## Configuration
 

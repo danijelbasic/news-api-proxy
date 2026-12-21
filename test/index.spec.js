@@ -1,25 +1,284 @@
-import {
-	env,
-	createExecutionContext,
-	waitOnExecutionContext,
-	SELF,
-} from "cloudflare:test";
-import { describe, it, expect } from "vitest";
-import worker from "../src";
+import { env } from 'cloudflare:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-describe("Hello World worker", () => {
-	it("responds with Hello World! (unit style)", async () => {
-		const request = new Request("http://example.com");
-		// Create an empty context to pass to `worker.fetch()`.
-		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
-		// Wait for all `Promise`s passed to `ctx.waitUntil()` to settle before running test assertions
-		await waitOnExecutionContext(ctx);
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+const BASE = 'https://worker.example';
+const TEST_ENV = { ...env, NEWSAPI_KEY: 'test-key', NEWS_ENABLED: 'true' };
+const THIRTY_MIN = 30 * 60 * 1000;
+
+let worker;
+let fetchSpy;
+
+function makeArticles(n, overrides = {}) {
+	return Array.from({ length: n }, (_, i) => ({
+		title: `Title ${i}`,
+		description: `Description ${i}`,
+		url: `https://news.example/${i}`,
+		urlToImage: `https://img.example/${i}.jpg`,
+		source: { name: 'Example' },
+		publishedAt: '2026-12-21T00:00:00Z',
+		...overrides[i],
+	}));
+}
+
+function upstreamOk(articles) {
+	return new Response(JSON.stringify({ status: 'ok', totalResults: articles.length, articles }), {
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+function call(path = '/', init = {}, workerEnv = TEST_ENV) {
+	return worker.fetch(new Request(`${BASE}${path}`, init), workerEnv);
+}
+
+function upstreamUrl(n = 0) {
+	return new URL(fetchSpy.mock.calls[n][0]);
+}
+
+beforeEach(async () => {
+	// Fresh module per test, so the module-level cache starts empty.
+	vi.resetModules();
+	worker = (await import('../src/index.js')).default;
+	fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => upstreamOk(makeArticles(20)));
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+});
+
+describe('kill switch', () => {
+	it.each([
+		['NEWS_ENABLED is not "true"', { ...TEST_ENV, NEWS_ENABLED: 'false' }],
+		['NEWSAPI_KEY is missing', { ...TEST_ENV, NEWSAPI_KEY: undefined }],
+	])('returns an empty 200 without calling upstream when %s', async (_, workerEnv) => {
+		const res = await call('/', {}, workerEnv);
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe('');
+		expect(res.headers.get('Cache-Control')).toBe('no-store');
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe('methods and CORS', () => {
+	it('answers OPTIONS with 204 and CORS headers', async () => {
+		const res = await call('/', { method: 'OPTIONS' });
+		expect(res.status).toBe(204);
+		expect(res.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
+		expect(res.headers.get('Cache-Control')).toBe('no-store');
+		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
-	it("responds with Hello World! (integration style)", async () => {
-		const response = await SELF.fetch("http://example.com");
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+	it('rejects other methods with a 405 JSON error', async () => {
+		const res = await call('/', { method: 'POST' });
+		expect(res.status).toBe(405);
+		expect(res.headers.get('Content-Type')).toBe('application/json');
+		expect(res.headers.get('Cache-Control')).toBe('no-store');
+		expect(await res.json()).toEqual({ error: 'Method not allowed' });
+	});
+
+	it.each(['https://main--site--org.aem.live', 'https://main--site--org.aem.page', 'http://localhost:3000', 'http://127.0.0.1:3000'])(
+		'echoes the allowed origin %s',
+		async (origin) => {
+			const res = await call('/', { method: 'OPTIONS', headers: { Origin: origin } });
+			expect(res.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+			expect(res.headers.get('Vary')).toBe('Origin');
+		},
+	);
+
+	it('sends * to any other origin', async () => {
+		const res = await call('/', { method: 'OPTIONS', headers: { Origin: 'https://other.example' } });
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+	});
+});
+
+describe('upstream request', () => {
+	it('uses defaults and sends the API key', async () => {
+		await call('/');
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		const url = upstreamUrl();
+		expect(`${url.origin}${url.pathname}`).toBe(env.NEWSAPI_URL);
+		expect(url.searchParams.get('country')).toBe('us');
+		expect(url.searchParams.get('category')).toBe('technology');
+		expect(url.searchParams.get('pageSize')).toBe('60');
+		expect(url.searchParams.has('q')).toBe(false);
+		const init = fetchSpy.mock.calls[0][1];
+		expect(init.headers['X-Api-Key']).toBe('test-key');
+		expect(init.signal).toBeInstanceOf(AbortSignal);
+	});
+
+	it('passes allowed country and category through, normalized', async () => {
+		await call('/?country=%20GB%20&category=Sports');
+		expect(upstreamUrl().searchParams.get('country')).toBe('gb');
+		expect(upstreamUrl().searchParams.get('category')).toBe('sports');
+	});
+
+	it('falls back to defaults for values outside the allowlists', async () => {
+		await call('/?country=zz&category=politics');
+		expect(upstreamUrl().searchParams.get('country')).toBe('us');
+		expect(upstreamUrl().searchParams.get('category')).toBe('technology');
+	});
+
+	it('ignores q: it is not forwarded and does not create a new cache entry', async () => {
+		await call('/');
+		const res = await call('/?q=anything');
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(res.headers.get('X-News-Cache')).toBe('HIT');
+	});
+});
+
+describe('transformation', () => {
+	it('drops untitled and [Removed] articles and builds wsrv image URLs', async () => {
+		fetchSpy.mockResolvedValueOnce(upstreamOk(makeArticles(4, { 1: { title: '[Removed]' }, 2: { title: null }, 3: { urlToImage: null } })));
+		const body = await (await call('/')).json();
+
+		expect(body.totalResults).toBe(2);
+		const [first, last] = body.articles;
+		expect(first).toEqual({
+			title: 'Title 0',
+			description: 'Description 0',
+			url: 'https://news.example/0',
+			image: expect.any(String),
+			srcset: expect.any(String),
+			source: 'Example',
+			publishedAt: '2026-12-21T00:00:00Z',
+		});
+
+		const image = new URL(first.image);
+		expect(image.origin).toBe('https://wsrv.nl');
+		expect(Object.fromEntries(image.searchParams)).toEqual({
+			url: 'https://img.example/0.jpg',
+			w: '800',
+			h: '450',
+			fit: 'cover',
+			output: 'webp',
+			q: '80',
+		});
+		expect(first.srcset.split(', ').map((s) => s.split(' ')[1])).toEqual(['400w', '600w', '800w']);
+		expect(first.srcset).toContain('w=600&h=338');
+
+		expect(last.image).toBe('');
+		expect(last.srcset).toBe('');
+	});
+});
+
+describe('pagination', () => {
+	it('returns page 1 of 8 by default', async () => {
+		const body = await (await call('/')).json();
+		expect(body).toMatchObject({ totalResults: 20, page: 1, pageSize: 8, totalPages: 3, stale: false });
+		expect(body.articles.map((a) => a.title)).toEqual(makeArticles(8).map((a) => a.title));
+	});
+
+	it('slices the requested page', async () => {
+		const body = await (await call('/?page=3&pageSize=8')).json();
+		expect(body.page).toBe(3);
+		expect(body.articles.map((a) => a.title)).toEqual(['Title 16', 'Title 17', 'Title 18', 'Title 19']);
+	});
+
+	it.each([
+		['0', 8],
+		['-5', 1],
+		['abc', 8],
+		['100', 24],
+		['2.9', 2],
+	])('turns pageSize=%s into %i', async (raw, expected) => {
+		const body = await (await call(`/?pageSize=${raw}`)).json();
+		expect(body.pageSize).toBe(expected);
+		expect(body.articles).toHaveLength(Math.min(expected, 20));
+	});
+
+	it.each([
+		['0', 1],
+		['-1', 1],
+		['1.9', 1],
+		['99', 3],
+	])('turns page=%s into %i', async (raw, expected) => {
+		const body = await (await call(`/?page=${raw}`)).json();
+		expect(body.page).toBe(expected);
+	});
+
+	it('reports one empty page when upstream has no articles', async () => {
+		fetchSpy.mockResolvedValueOnce(upstreamOk([]));
+		const body = await (await call('/')).json();
+		expect(body).toMatchObject({ articles: [], totalResults: 0, page: 1, totalPages: 1 });
+	});
+});
+
+describe('caching', () => {
+	it('serves a MISS, then HITs without calling upstream again, for any page', async () => {
+		const first = await call('/');
+		expect(first.headers.get('X-News-Cache')).toBe('MISS');
+		expect(first.headers.get('Cache-Control')).toBe('no-store');
+
+		const second = await call('/?page=2&pageSize=4');
+		expect(second.headers.get('X-News-Cache')).toBe('HIT');
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('caches each country and category combination separately', async () => {
+		await call('/?country=us');
+		await call('/?country=gb');
+		await call('/?country=gb&category=health');
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+	});
+
+	it('fetches again once the 30-minute TTL has passed', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+		await call('/');
+
+		vi.setSystemTime(Date.now() + THIRTY_MIN - 1);
+		expect((await call('/')).headers.get('X-News-Cache')).toBe('HIT');
+
+		vi.setSystemTime(Date.now() + 1);
+		expect((await call('/')).headers.get('X-News-Cache')).toBe('MISS');
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('upstream failures', () => {
+	it('serves the expired entry when the refresh fails', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+		await call('/');
+
+		vi.setSystemTime(Date.now() + THIRTY_MIN);
+		fetchSpy.mockResolvedValueOnce(new Response('{}', { status: 500 }));
+		const res = await call('/');
+
+		expect(res.status).toBe(200);
+		expect(res.headers.get('X-News-Cache')).toBe('STALE-FALLBACK');
+		const body = await res.json();
+		expect(body.stale).toBe(true);
+		expect(body.articles).toHaveLength(8);
+	});
+
+	it('returns 502 with the NewsAPI error message when nothing is cached', async () => {
+		fetchSpy.mockResolvedValueOnce(
+			new Response(JSON.stringify({ status: 'error', code: 'rateLimited', message: 'Too many requests' }), { status: 429 }),
+		);
+		const res = await call('/');
+		expect(res.status).toBe(502);
+		expect(res.headers.get('Cache-Control')).toBe('no-store');
+		expect(await res.json()).toEqual({ error: 'Unable to fetch news', details: 'Too many requests' });
+	});
+
+	it('falls back to the HTTP status when the error body is not JSON', async () => {
+		fetchSpy.mockResolvedValueOnce(new Response('Bad Gateway', { status: 503 }));
+		expect(await (await call('/')).json()).toEqual({ error: 'Unable to fetch news', details: 'NewsAPI HTTP 503' });
+	});
+
+	it('returns 502 when the upstream call times out', async () => {
+		fetchSpy.mockRejectedValueOnce(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+		const res = await call('/');
+		expect(res.status).toBe(502);
+		expect((await res.json()).details).toBe('The operation was aborted due to timeout');
+	});
+
+	it('does not cache a failure', async () => {
+		fetchSpy.mockRejectedValueOnce(new Error('network down'));
+		expect((await call('/')).status).toBe(502);
+		expect((await call('/')).headers.get('X-News-Cache')).toBe('MISS');
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 });
