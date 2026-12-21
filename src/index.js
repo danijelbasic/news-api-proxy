@@ -1,11 +1,12 @@
-const ALLOWED_CATEGORIES = new Set(['business', 'entertainment', 'general', 'health', 'science', 'sports', 'technology']);
+const CATEGORIES = ['business', 'entertainment', 'general', 'health', 'science', 'sports', 'technology'];
+const ALLOWED_CATEGORIES = new Set(CATEGORIES);
 
 // NewsAPI's top-headlines endpoint only supports the US, so the country is fixed and the `country` query parameter is ignored.
 const COUNTRY = 'us';
 
-const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const UPSTREAM_TIMEOUT_MS = 5000;
-const memoryCache = new Map();
+// The Cron Trigger refreshes every 2 hours; data older than this means several refreshes in a row failed.
+const STALE_AFTER_MS = 6 * 60 * 60 * 1000;
 
 function parseUrl(value) {
 	try {
@@ -77,13 +78,61 @@ function buildResponsiveImage(rawUrl) {
 	};
 }
 
+function isEnabled(env) {
+	return env.NEWS_ENABLED === 'true' && Boolean(env.NEWSAPI_KEY);
+}
+
+function cacheKey(category) {
+	return `${COUNTRY}:${category}`;
+}
+
+async function fetchHeadlines(env, category) {
+	const upstream = new URL(env.NEWSAPI_URL);
+	upstream.searchParams.set('country', COUNTRY);
+	upstream.searchParams.set('category', category);
+	upstream.searchParams.set('pageSize', '60');
+
+	const res = await fetch(upstream.toString(), {
+		headers: {
+			'X-Api-Key': env.NEWSAPI_KEY,
+			Accept: 'application/json',
+			'User-Agent': 'AEM-Edge-Delivery-Demo/1.0',
+		},
+		signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+	});
+
+	if (!res.ok) {
+		const errBody = await res.json().catch(() => ({}));
+		throw new Error(errBody.message || `NewsAPI HTTP ${res.status}`);
+	}
+
+	const data = await res.json();
+	return (data.articles || [])
+		.filter((a) => a.title && a.title !== '[Removed]')
+		.map((a) => ({
+			title: a.title,
+			description: a.description,
+			url: a.url,
+			...buildResponsiveImage(a.urlToImage),
+			source: a.source?.name,
+			publishedAt: a.publishedAt,
+		}));
+}
+
+// Fetches one category and stores it in KV. Keys have no expiry: a failed refresh leaves the last good value in place.
+async function refreshCategory(env, category) {
+	const entry = { articles: await fetchHeadlines(env, category), fetchedAt: Date.now() };
+	await env.NEWS_CACHE.put(cacheKey(category), JSON.stringify(entry));
+	return entry;
+}
+
 export default {
 	async fetch(request, env) {
 		const origin = request.headers.get('Origin') || '';
 		const corsHeaders = getCorsHeaders(origin);
 
 		// Handle the kill switch
-		if (env.NEWS_ENABLED !== 'true' || !env.NEWSAPI_KEY) {
+		if (!isEnabled(env)) {
 			return respond(corsHeaders);
 		}
 
@@ -101,64 +150,35 @@ export default {
 		const pageSize = Math.min(Math.max(Math.floor(Number(url.searchParams.get('pageSize'))) || 8, 1), 24);
 		const page = Math.max(Math.floor(Number(url.searchParams.get('page'))) || 1, 1);
 
-		// Cache by filter combo only — page & pageSize changes cost 0 NewsAPI requests
-		const cacheKey = `${COUNTRY}:${category}`;
-		const cached = memoryCache.get(cacheKey);
-		const now = Date.now();
-		let articlesList;
-		let cacheStatus = 'HIT';
+		// Requests only read KV; the Cron Trigger keeps it fresh. page & pageSize cost no NewsAPI calls.
+		let entry = await env.NEWS_CACHE.get(cacheKey(category), { type: 'json' });
+		let cacheStatus;
 
-		if (cached && now - cached.timestamp < CACHE_TTL_MS) {
-			articlesList = cached.articles;
+		if (entry) {
+			cacheStatus = Date.now() - entry.fetchedAt > STALE_AFTER_MS ? 'STALE' : 'HIT';
 		} else {
-			const upstream = new URL(env.NEWSAPI_URL);
-			upstream.searchParams.set('country', COUNTRY);
-			upstream.searchParams.set('category', category);
-			upstream.searchParams.set('pageSize', '60');
-
+			// When the new version is first deployed, KV is empty, and the cron won't run for a while.
+			// Fetching a category on its first request covers that gap.
 			try {
-				const res = await fetch(upstream.toString(), {
-					headers: {
-						'X-Api-Key': env.NEWSAPI_KEY,
-						Accept: 'application/json',
-						'User-Agent': 'AEM-Edge-Delivery-Demo/1.0',
-					},
-					signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-				});
-
-				if (!res.ok) {
-					const errBody = await res.json().catch(() => ({}));
-					throw new Error(errBody.message || `NewsAPI HTTP ${res.status}`);
-				}
-
-				const data = await res.json();
-				articlesList = (data.articles || [])
-					.filter((a) => a.title && a.title !== '[Removed]')
-					.map((a) => ({
-						title: a.title,
-						description: a.description,
-						url: a.url,
-						...buildResponsiveImage(a.urlToImage),
-						source: a.source?.name,
-						publishedAt: a.publishedAt,
-					}));
-
-				memoryCache.set(cacheKey, { articles: articlesList, timestamp: now });
+				const articles = await fetchHeadlines(env, category);
+				entry = { articles, fetchedAt: Date.now() };
 				cacheStatus = 'MISS';
 			} catch (err) {
-				console.error(`NewsAPI fetch failed for ${cacheKey}: ${err.message}${cached ? ' (serving stale cache)' : ''}`);
-				if (cached) {
-					articlesList = cached.articles;
-					cacheStatus = 'STALE-FALLBACK';
-				} else {
-					return respond(corsHeaders, {
-						status: 502,
-						payload: { error: 'Unable to fetch news' },
-					});
-				}
+				console.error(`NewsAPI fetch failed for ${cacheKey(category)}: ${err.message}`);
+				return respond(corsHeaders, {
+					status: 502,
+					payload: { error: 'Unable to fetch news' },
+				});
+			}
+			try {
+				await env.NEWS_CACHE.put(cacheKey(category), JSON.stringify(entry));
+			} catch (err) {
+				// KV allows 1 write per second per key; a concurrent seed may have won. The fetched data is still served.
+				console.error(`KV write failed for ${cacheKey(category)}: ${err.message}`);
 			}
 		}
 
+		const articlesList = entry.articles;
 		const totalResults = articlesList.length;
 		const totalPages = Math.max(1, Math.ceil(totalResults / pageSize));
 		const safePage = Math.min(page, totalPages);
@@ -172,9 +192,28 @@ export default {
 				page: safePage,
 				pageSize,
 				totalPages,
-				stale: cacheStatus === 'STALE-FALLBACK',
+				stale: cacheStatus === 'STALE',
 			},
 			extraHeaders: { 'X-News-Cache': cacheStatus },
 		});
+	},
+
+	// Cron Trigger: refresh every category in turn. 7 NewsAPI calls + 7 KV writes = 14 subrequests (Free plan limit: 50).
+	async scheduled(controller, env) {
+		if (!isEnabled(env)) {
+			console.log('Kill switch is off: skipping the scheduled refresh');
+			return;
+		}
+
+		const failed = [];
+		for (const category of CATEGORIES) {
+			try {
+				await refreshCategory(env, category);
+			} catch (err) {
+				failed.push(category);
+				console.error(`Refresh failed for ${cacheKey(category)}: ${err.message} (keeping the previous value)`);
+			}
+		}
+		console.log(`Scheduled refresh: ${CATEGORIES.length - failed.length}/${CATEGORIES.length} categories updated`);
 	},
 };

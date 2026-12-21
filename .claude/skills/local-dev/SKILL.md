@@ -37,13 +37,16 @@ If it isn't ready by the timeout, read the background task's output and report t
 ## 4. Smoke test
 
 1. `curl -si -X OPTIONS -H 'Origin: http://localhost:3000' http://127.0.0.1:8787`: expect `204` and `Access-Control-Allow-Origin: http://localhost:3000` (no upstream call). Without an allowed `Origin` header the Worker sends no CORS headers, by design.
-2. `curl -si "http://127.0.0.1:8787?category=technology"`: expect `200` JSON and `X-News-Cache: MISS` (`HIT` if this server was already warm).
-3. Run the same request again: expect `X-News-Cache: HIT`, which shows the cache works without a second upstream call.
+2. `curl -si "http://127.0.0.1:8787?category=technology"`: expect `200` JSON and `X-News-Cache` of `MISS` (the local KV had no entry yet; this spends one NewsAPI call), `HIT`, or `STALE`. Local KV lives in `.wrangler/state` and persists between runs, and local dev never runs the Cron Trigger by itself, so after the first run this is usually `HIT` or `STALE` with old data.
+3. Run the same request again: expect `X-News-Cache: HIT` or `STALE`, which shows the request read KV without calling NewsAPI.
+
+Don't trigger the scheduled refresh unless the user asks: `curl "http://127.0.0.1:8787/cdn-cgi/local/scheduled?format=json"` runs it once and spends **7** NewsAPI calls (one per category). Expect `{"outcome":"ok",...}` and a `Scheduled refresh: 7/7 categories updated` line in the server output.
 
 Show only the status line, the `X-News-Cache` header, and the article count/`totalResults`, not the full JSON.
 
 How to read the results:
 - A `200` with an **empty body** means the kill switch is active (`NEWS_ENABLED` is not `"true"`, or `NEWSAPI_KEY` is missing at runtime). Report it as that, not as a crash.
+- `STALE` means the local entry is older than 6 hours. That's normal locally; offer the scheduled refresh above if the user wants fresh data.
 - A `502` means the upstream call failed. The response body is generic: read the reason (e.g. invalid key, rate limit, timeout) from the `NewsAPI fetch failed` line in the background task's output.
 
 ## 5. Report
