@@ -1,14 +1,9 @@
-const ALLOWED_CATEGORIES = new Set([
-	'business',
-	'entertainment',
-	'general',
-	'health',
-	'science',
-	'sports',
-	'technology',
-]);
+const ALLOWED_CATEGORIES = new Set(['business', 'entertainment', 'general', 'health', 'science', 'sports', 'technology']);
+
+const ALLOWED_COUNTRIES = new Set(['us', 'gb', 'ca', 'au', 'in', 'de', 'fr', 'it', 'jp', 'br']);
 
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const UPSTREAM_TIMEOUT_MS = 5000;
 const memoryCache = new Map();
 
 function getCorsHeaders(origin) {
@@ -27,15 +22,14 @@ function getCorsHeaders(origin) {
 	};
 }
 
-function jsonResponse(payload, corsHeaders, cacheStatus) {
+function respond(corsHeaders, { status = 200, payload, extraHeaders = {} } = {}) {
+	const headers = { 'Cache-Control': 'no-store', ...corsHeaders, ...extraHeaders };
+	if (payload === undefined) {
+		return new Response(null, { status, headers });
+	}
 	return new Response(JSON.stringify(payload), {
-		status: 200,
-		headers: {
-			'Content-Type': 'application/json',
-			'Cache-Control': 'no-store',
-			'X-News-Cache': cacheStatus,
-			...corsHeaders,
-		},
+		status,
+		headers: { 'Content-Type': 'application/json', ...headers },
 	});
 }
 
@@ -72,31 +66,28 @@ export default {
 		const corsHeaders = getCorsHeaders(origin);
 
 		// Handle the kill switch
-		if (env.NEWS_ENABLED !== "true" || !env.NEWSAPI_KEY) {
-			return new Response(null, { status: 200, headers: corsHeaders });
+		if (env.NEWS_ENABLED !== 'true' || !env.NEWSAPI_KEY) {
+			return respond(corsHeaders);
 		}
 
 		if (request.method === 'OPTIONS') {
-			return new Response(null, { status: 204, headers: corsHeaders });
+			return respond(corsHeaders, { status: 204 });
 		}
 
 		if (request.method !== 'GET') {
-			return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-				status: 405,
-				headers: { 'Content-Type': 'application/json', ...corsHeaders },
-			});
+			return respond(corsHeaders, { status: 405, payload: { error: 'Method not allowed' } });
 		}
 
 		const url = new URL(request.url);
 		const rawCategory = (url.searchParams.get('category') || 'technology').toLowerCase().trim();
 		const category = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : 'technology';
-		const country = (url.searchParams.get('country') || 'us').toLowerCase().trim().slice(0, 2);
-		const q = (url.searchParams.get('q') || '').toLowerCase().trim().slice(0, 50);
-		const pageSize = Math.min(Math.max(Number(url.searchParams.get('pageSize')) || 8, 1), 24);
-		const page = Math.max(Number(url.searchParams.get('page')) || 1, 1);
+		const rawCountry = (url.searchParams.get('country') || 'us').toLowerCase().trim();
+		const country = ALLOWED_COUNTRIES.has(rawCountry) ? rawCountry : 'us';
+		const pageSize = Math.min(Math.max(Math.floor(Number(url.searchParams.get('pageSize'))) || 8, 1), 24);
+		const page = Math.max(Math.floor(Number(url.searchParams.get('page'))) || 1, 1);
 
 		// Cache by filter combo only — page & pageSize changes cost 0 NewsAPI requests
-		const cacheKey = `${country}:${category}:${q}`;
+		const cacheKey = `${country}:${category}`;
 		const cached = memoryCache.get(cacheKey);
 		const now = Date.now();
 		let articlesList;
@@ -106,7 +97,6 @@ export default {
 			articlesList = cached.articles;
 		} else {
 			const upstream = new URL(env.NEWSAPI_URL);
-			if (q) upstream.searchParams.set('q', q);
 			upstream.searchParams.set('country', country);
 			upstream.searchParams.set('category', category);
 			upstream.searchParams.set('pageSize', '60');
@@ -118,6 +108,7 @@ export default {
 						Accept: 'application/json',
 						'User-Agent': 'AEM-Edge-Delivery-Demo/1.0',
 					},
+					signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
 				});
 
 				if (!res.ok) {
@@ -127,15 +118,15 @@ export default {
 
 				const data = await res.json();
 				articlesList = (data.articles || [])
-				.filter((a) => a.title && a.title !== '[Removed]')
-				.map((a) => ({
-					title: a.title,
-					description: a.description,
-					url: a.url,
-					...buildResponsiveImage(a.urlToImage),
-					source: a.source?.name,
-					publishedAt: a.publishedAt,
-				}));
+					.filter((a) => a.title && a.title !== '[Removed]')
+					.map((a) => ({
+						title: a.title,
+						description: a.description,
+						url: a.url,
+						...buildResponsiveImage(a.urlToImage),
+						source: a.source?.name,
+						publishedAt: a.publishedAt,
+					}));
 
 				memoryCache.set(cacheKey, { articles: articlesList, timestamp: now });
 				cacheStatus = 'MISS';
@@ -144,16 +135,10 @@ export default {
 					articlesList = cached.articles;
 					cacheStatus = 'STALE-FALLBACK';
 				} else {
-					return new Response(
-						JSON.stringify({
-							error: 'Unable to fetch news',
-							details: err.message,
-						}),
-						{
-							status: 502,
-							headers: { 'Content-Type': 'application/json', ...corsHeaders },
-						},
-					);
+					return respond(corsHeaders, {
+						status: 502,
+						payload: { error: 'Unable to fetch news', details: err.message },
+					});
 				}
 			}
 		}
@@ -164,8 +149,8 @@ export default {
 		const start = (safePage - 1) * pageSize;
 		const paginatedArticles = articlesList.slice(start, start + pageSize);
 
-		return jsonResponse(
-			{
+		return respond(corsHeaders, {
+			payload: {
 				articles: paginatedArticles,
 				totalResults,
 				page: safePage,
@@ -173,8 +158,7 @@ export default {
 				totalPages,
 				stale: cacheStatus === 'STALE-FALLBACK',
 			},
-			corsHeaders,
-			cacheStatus,
-		);
+			extraHeaders: { 'X-News-Cache': cacheStatus },
+		});
 	},
 };
