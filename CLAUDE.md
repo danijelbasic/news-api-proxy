@@ -17,7 +17,7 @@ A single-file Cloudflare Worker (`src/index.js`, plain JS, no build step) that p
 
 There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, semicolons, printWidth 140.
 
-`test/index.spec.js` covers the kill switch, CORS, input normalization, pagination, transformation, caching (TTL via fake `Date`) and upstream failures. It stubs upstream calls with `vi.spyOn(globalThis, 'fetch')`, so tests never call NewsAPI, and re-imports the Worker in `beforeEach` so each test starts with an empty module-level cache. `npm test` starts Vitest in watch mode; use `npx vitest run` for a single run.
+`test/index.spec.js` covers the kill switch, CORS, input normalization, pagination, transformation, caching (TTL via fake `Date`) and upstream failures. It stubs upstream calls with `vi.spyOn(globalThis, 'fetch')`, so tests never call NewsAPI, and re-imports the Worker in `beforeEach` so each test starts with an empty module-level cache. `npm test` starts Vitest in watch mode; use `npx vitest run` for a single run. The `test` job in `.github/workflows/test.yml` runs the suite on every PR and is a required check in the "Protect main" ruleset, so a PR with failing tests can't be merged.
 
 ## Configuration
 
