@@ -16,7 +16,7 @@ A single-file Cloudflare Worker (`src/index.js`, plain JS, no build step) that p
 - Single test: `npx vitest run -t "<test name>"` or `npx vitest run test/index.spec.js`
 - `npx wrangler deploy`: deploy; secrets via `npx wrangler secret put NEWSAPI_KEY` or `npx wrangler secret bulk .dev.vars`
 
-There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, semicolons, printWidth 140. `package-lock.json` uses tab indentation too; npm may rewrite it with spaces when installing, so restore the tabs before committing to keep the diff readable.
+There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, semicolons, printWidth 140. `package.json` and `package-lock.json` are the exception: they use npm's 2-space indentation (set in `.editorconfig`), so npm and Dependabot don't produce whitespace diffs.
 
 `test/index.spec.js` covers the kill switch, CORS, input normalization, pagination, transformation, caching (TTL via fake `Date`) and upstream failures. It stubs upstream calls with `vi.spyOn(globalThis, 'fetch')`, so tests never call NewsAPI, and re-imports the Worker in `beforeEach` so each test starts with an empty module-level cache. It also spies on `console.error`, which silences the Worker's error logs and lets tests assert on them. The `test` job in `.github/workflows/test.yml` runs `npm run format:check` and `npm test` on every PR and is a required check in the "Protect main" ruleset, so a PR with failing tests or unformatted code can't be merged. Dependabot (`.github/dependabot.yml`) opens weekly grouped update PRs for GitHub Actions and npm.
 
