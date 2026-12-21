@@ -1,0 +1,68 @@
+---
+name: cf-deploy
+description: Deploy the news-api-worker to Cloudflare production from an up-to-date main, after preflight checks and an explicit confirmation, then smoke-test the live Worker.
+disable-model-invocation: true
+---
+
+# Deploy the Worker to Cloudflare
+
+This deploys to **production**. Work from the repo root. Stop at the first failed check, say which one failed and why, and don't deploy.
+
+Flags below were checked against Wrangler 4.171. If `npx wrangler --version` reports a different major version, check the current docs (https://developers.cloudflare.com/workers/wrangler/commands/) before relying on them, as AGENTS.md requires.
+
+## 1. Preflight
+
+1. **Code is merged and current.** Run `git fetch -q origin`, then check:
+   - `git branch --show-current` is `main`
+   - `git status --porcelain` is empty
+   - `git rev-parse HEAD` equals `git rev-parse origin/main`
+
+   If `main` is only behind, suggest `git pull --ff-only`. Otherwise tell the user what differs. Only merged, reviewed code gets deployed.
+2. **Logged in.** `npx wrangler whoami --json` must succeed. If it fails, ask the user to run `! npx wrangler login` and stop.
+3. **Secrets.** `npx wrangler secret list --format json` lists secret names only, never their values.
+   - `NEWSAPI_KEY` must be present. If it's missing, tell the user to run `! npx wrangler secret put NEWSAPI_KEY`.
+   - `NEWS_ENABLED` must **not** be present. A secret with the same name as a var makes `wrangler deploy` fail (CLAUDE.md). Tell the user to delete it with `npx wrangler secret delete NEWS_ENABLED`.
+4. **Kill switch.** Read `NEWS_ENABLED` under `vars` in `wrangler.jsonc` and report its value. Anything other than `"true"` means the deployed Worker returns empty 200s. That isn't a failure, but say it plainly in the summary.
+5. **Build check.** `npx wrangler deploy --dry-run` must succeed. This compiles and checks the Worker without uploading it.
+6. Skip `npm test`. `test/index.spec.js` is still the Hello World template and fails by design (CLAUDE.md). Mention that tests were skipped.
+
+## 2. Confirm
+
+Show a short summary:
+- the commit: `git log -1 --format='%h %s'`
+- the Worker name (`name` in `wrangler.jsonc`)
+- the kill switch value
+- the live deployment: the latest entry of `npx wrangler deployments list --json`, which is the **last** item in the array (`created_on`, `versions[0].version_id`, `annotations["workers/message"]`)
+
+Then ask for an explicit yes to deploy. Anything other than a clear yes means stop without deploying.
+
+## 3. Deploy
+
+```bash
+npx wrangler deploy --message "$(git log -1 --format='%h %s' | cut -c1-100)"
+```
+
+The message ties the Cloudflare version to the git commit. Don't pass `--keep-vars`: the vars in `wrangler.jsonc`, including the kill switch, are the source of truth. From the output, note the deployed URL and the **Current Version ID**.
+
+## 4. Smoke test production
+
+Use the `workers.dev` URL from the deploy output. The README has it: `https://news-api-worker.newsapi-org-proxy.workers.dev`.
+
+1. `curl -si -X OPTIONS <url>`: expect `204` and `Access-Control-Allow-Origin`. This makes no NewsAPI call.
+2. One `curl -si "<url>?category=technology&country=us"`: expect `200` JSON and `X-News-Cache: MISS` or `HIT`. Run it only once: a `MISS` spends one of the 100 daily NewsAPI requests.
+
+Show only status lines, `X-News-Cache`, and `articles.length` / `totalResults`.
+
+How to read the results:
+- An empty-body `200` means the kill switch is off. That's expected if step 1.4 said so, and a failure otherwise.
+- A `502` means the upstream call failed. Show the `details` field.
+
+## 5. Report, and roll back if needed
+
+Report the commit, the version id, the URL and the result of each check.
+
+If a smoke test failed, offer to roll back to the previous version (the one shown in step 2). Ask for a yes first, then run:
+```bash
+npx wrangler rollback <previous-version-id> -m "Rollback: smoke test failed for <commit>" -y
+```
+Never roll back without the user's explicit yes.
