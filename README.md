@@ -4,12 +4,24 @@ A lightweight Cloudflare Worker proxy for [NewsAPI.org](https://newsapi.org), bu
 
 ## Features
 - **Secret protection:** Keeps `NEWSAPI_KEY` server-side via Cloudflare Worker Secrets (`.dev.vars` locally).
-- **In-memory caching:** Caches upstream NewsAPI responses by `category` for **30 minutes** to stay well within NewsAPI's 100-requests/day Developer quota.
+- **KV cache refreshed on a schedule:** A Cron Trigger fetches all 7 categories every 2 hours and stores them in Workers KV. Requests only read KV, so visitors never spend NewsAPI quota (see [Caching and the NewsAPI quota](#caching-and-the-newsapi-quota)).
 - **Built-in pagination:** Slices cached results by `page` and `pageSize` without consuming extra upstream API requests.
 - **Responsive WebP image optimization:** Wraps image URLs with [wsrv.nl](https://wsrv.nl) to generate `400w`, `600w`, and `800w` `16:9` WebP `srcset` variants.
 - **CORS support:** Allows browser requests from `http://localhost`, `http://127.0.0.1` (any port), `https://*.aem.page`, and `https://*.aem.live`. Other origins get no CORS headers.
-- **Stale fallback:** Serves cached articles if NewsAPI fails or hits a rate limit.
+- **Keeps the last good data:** If a refresh fails, the previous articles stay in KV and are served; data older than 6 hours is flagged with `stale: true`.
 - **Kill switch:** Set `NEWS_ENABLED` in `wrangler.jsonc` to anything other than `"true"` (and redeploy) to make the Worker return an empty `200` without calling NewsAPI.
+
+## Caching and the NewsAPI quota
+
+The NewsAPI Developer plan allows **100 requests a day**. News is fetched for the US only (see below), so there are 7 cache keys, one per category (`us:<category>`).
+
+- **Scheduled refresh:** a Cron Trigger (`0 */2 * * *`, UTC) fetches all 7 categories every 2 hours: 7 × 12 = **84 NewsAPI calls a day**. Each run makes 14 subrequests (7 fetches + 7 KV writes), well under the Free plan's 50 per invocation.
+- **Requests read KV only.** Pagination slices the stored list. Keys have no expiry, so once a category is stored, requests never call NewsAPI, however many there are or who sends them.
+- **Seeding:** only when a category has never been stored (right after the namespace is created), the first request for it fetches it once and writes it (`X-News-Cache: MISS`). KV caches a missing key for up to 60 seconds per location, so a few locations may each seed once.
+- **Failures:** a failed refresh keeps the previous value. Data older than 6 hours (three missed refreshes) is served with `stale: true` and `X-News-Cache: STALE`.
+- **Cost:** Workers KV and Cron Triggers are included in the Workers Free plan (100,000 KV reads and 1,000 writes a day, 5 Cron Triggers per account). This Worker writes about 84 times a day.
+
+Why not an in-memory cache: each Worker instance and Cloudflare location had its own empty cache, and every visitor's cache miss called NewsAPI, so traffic (or a script cycling through categories) could use up the daily quota and leave every uncached category returning errors.
 
 ---
 

@@ -23,6 +23,21 @@
 	 * https://developers.cloudflare.com/workers/runtime-apis/bindings/
 	 */
 	/**
+	 * Headlines cache: one key per category (`us:<category>`), written by the Cron Trigger below.
+	 */
+	"kv_namespaces": [
+		{
+			"binding": "NEWS_CACHE",
+			"id": "d3de37f6136f45928feaeb9eaa17dbaa"
+		}
+	],
+	/**
+	 * Refresh all 7 categories every 2 hours (UTC): 7 x 12 = 84 NewsAPI calls a day, within the 100/day quota.
+	 */
+	"triggers": {
+		"crons": ["0 */2 * * *"]
+	},
+	/**
 	 * Environment Variables
 	 * https://developers.cloudflare.com/workers/wrangler/configuration/#environment-variables
 	 * Note: Use secrets to store sensitive data.

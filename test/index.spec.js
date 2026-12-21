@@ -1,14 +1,17 @@
+import { createExecutionContext, createScheduledController } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import worker from '../src/index.js';
 
 const BASE = 'https://worker.example';
 const TEST_ENV = { ...env, NEWSAPI_KEY: 'test-key', NEWS_ENABLED: 'true' };
-const THIRTY_MIN = 30 * 60 * 1000;
+const SIX_HOURS = 6 * 60 * 60 * 1000;
+const CATEGORIES = ['business', 'entertainment', 'general', 'health', 'science', 'sports', 'technology'];
 const AEM_ORIGIN = 'https://main--site--org.aem.live';
 
-let worker;
 let fetchSpy;
 let errorSpy;
+let logSpy;
 
 function makeArticles(n, overrides = {}) {
 	return Array.from({ length: n }, (_, i) => ({
@@ -36,13 +39,21 @@ function upstreamUrl(n = 0) {
 	return new URL(fetchSpy.mock.calls[n][0]);
 }
 
+function runCron(workerEnv = TEST_ENV) {
+	return worker.scheduled(createScheduledController({ cron: '0 */2 * * *' }), workerEnv, createExecutionContext());
+}
+
+function readKv(category = 'technology') {
+	return env.NEWS_CACHE.get(`us:${category}`, { type: 'json' });
+}
+
 beforeEach(async () => {
-	// Fresh module per test, so the module-level cache starts empty.
-	vi.resetModules();
-	worker = (await import('../src/index.js')).default;
+	// Every test starts with an empty KV cache.
+	await Promise.all(CATEGORIES.map((c) => env.NEWS_CACHE.delete(`us:${c}`)));
 	fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => upstreamOk(makeArticles(20)));
 	// Silences the Worker's error logging and lets tests assert on it.
 	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -278,11 +289,12 @@ describe('pagination', () => {
 	});
 });
 
-describe('caching', () => {
-	it('serves a MISS, then HITs without calling upstream again, for any page', async () => {
+describe('caching (request path)', () => {
+	it('seeds an empty key with one fetch (MISS), then HITs from KV for any page', async () => {
 		const first = await call('/');
 		expect(first.headers.get('X-News-Cache')).toBe('MISS');
 		expect(first.headers.get('Cache-Control')).toBe('no-store');
+		expect((await readKv()).articles).toHaveLength(20);
 
 		const second = await call('/?page=2&pageSize=4');
 		expect(second.headers.get('X-News-Cache')).toBe('HIT');
@@ -296,38 +308,123 @@ describe('caching', () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 
-	it('fetches again once the 30-minute TTL has passed', async () => {
+	it('never calls upstream once a key exists, however old it is', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
 		await call('/');
 
-		vi.setSystemTime(Date.now() + THIRTY_MIN - 1);
-		expect((await call('/')).headers.get('X-News-Cache')).toBe('HIT');
+		vi.setSystemTime(Date.now() + 7 * 24 * 60 * 60 * 1000);
+		await call('/');
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('marks data older than 6 hours as stale, without fetching', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+		await call('/');
+
+		vi.setSystemTime(Date.now() + SIX_HOURS);
+		const fresh = await call('/');
+		expect(fresh.headers.get('X-News-Cache')).toBe('HIT');
+		expect((await fresh.json()).stale).toBe(false);
 
 		vi.setSystemTime(Date.now() + 1);
-		expect((await call('/')).headers.get('X-News-Cache')).toBe('MISS');
-		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		const stale = await call('/');
+		expect(stale.headers.get('X-News-Cache')).toBe('STALE');
+		const body = await stale.json();
+		expect(body.stale).toBe(true);
+		expect(body.articles).toHaveLength(8);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('still serves the seeded data when the KV write fails', async () => {
+		const failingKv = {
+			get: (...args) => env.NEWS_CACHE.get(...args),
+			put: vi.fn().mockRejectedValue(new Error('KV PUT failed: 429 Too Many Requests')),
+		};
+		const res = await call('/', {}, { ...TEST_ENV, NEWS_CACHE: failingKv });
+		expect(res.status).toBe(200);
+		expect(res.headers.get('X-News-Cache')).toBe('MISS');
+		expect((await res.json()).articles).toHaveLength(8);
+		expect(errorSpy).toHaveBeenCalledWith('KV write failed for us:technology: KV PUT failed: 429 Too Many Requests');
 	});
 });
 
-describe('upstream failures', () => {
-	it('serves the expired entry when the refresh fails', async () => {
+describe('scheduled refresh', () => {
+	it('fetches every category once and writes each to KV', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
-		await call('/');
+		await runCron();
 
-		vi.setSystemTime(Date.now() + THIRTY_MIN);
-		fetchSpy.mockResolvedValueOnce(new Response('{}', { status: 500 }));
-		const res = await call('/');
-
-		expect(res.status).toBe(200);
-		expect(res.headers.get('X-News-Cache')).toBe('STALE-FALLBACK');
-		const body = await res.json();
-		expect(body.stale).toBe(true);
-		expect(body.articles).toHaveLength(8);
-		expect(errorSpy).toHaveBeenCalledWith('NewsAPI fetch failed for us:technology: NewsAPI HTTP 500 (serving stale cache)');
+		expect(fetchSpy).toHaveBeenCalledTimes(7);
+		expect(fetchSpy.mock.calls.map((c) => new URL(c[0]).searchParams.get('category')).sort()).toEqual(CATEGORIES);
+		expect(fetchSpy.mock.calls.every((c) => new URL(c[0]).searchParams.get('country') === 'us')).toBe(true);
+		for (const category of CATEGORIES) {
+			const entry = await readKv(category);
+			expect(entry.articles).toHaveLength(20);
+			expect(entry.fetchedAt).toBe(Date.parse('2026-12-21T10:00:00Z'));
+		}
+		expect(logSpy).toHaveBeenCalledWith('Scheduled refresh: 7/7 categories updated');
 	});
 
+	it('lets requests read the refreshed data without calling upstream', async () => {
+		await runCron();
+		fetchSpy.mockClear();
+
+		for (const category of CATEGORIES) {
+			const res = await call(`/?category=${category}`);
+			expect(res.headers.get('X-News-Cache')).toBe('HIT');
+		}
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it('updates the stored data on the next run', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+		await runCron();
+
+		vi.setSystemTime(new Date('2026-12-21T12:00:00Z'));
+		fetchSpy.mockImplementation(async () => upstreamOk(makeArticles(5)));
+		await runCron();
+
+		const entry = await readKv();
+		expect(entry.articles).toHaveLength(5);
+		expect(entry.fetchedAt).toBe(Date.parse('2026-12-21T12:00:00Z'));
+	});
+
+	it('keeps the previous value for a category that fails, and updates the rest', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+		await runCron();
+
+		vi.setSystemTime(new Date('2026-12-21T12:00:00Z'));
+		fetchSpy.mockImplementation(async (input) =>
+			new URL(input).searchParams.get('category') === 'sports'
+				? new Response(JSON.stringify({ message: 'Too many requests' }), { status: 429 })
+				: upstreamOk(makeArticles(5)),
+		);
+		await runCron();
+
+		const sports = await readKv('sports');
+		expect(sports.articles).toHaveLength(20);
+		expect(sports.fetchedAt).toBe(Date.parse('2026-12-21T10:00:00Z'));
+		expect((await readKv('health')).articles).toHaveLength(5);
+		expect(errorSpy).toHaveBeenCalledWith('Refresh failed for us:sports: Too many requests (keeping the previous value)');
+		expect(logSpy).toHaveBeenCalledWith('Scheduled refresh: 6/7 categories updated');
+	});
+
+	it.each([
+		['NEWS_ENABLED is not "true"', { ...TEST_ENV, NEWS_ENABLED: 'false' }],
+		['NEWSAPI_KEY is missing', { ...TEST_ENV, NEWSAPI_KEY: undefined }],
+	])('skips the refresh when %s', async (_, workerEnv) => {
+		await runCron(workerEnv);
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(await readKv()).toBeNull();
+		expect(logSpy).toHaveBeenCalledWith('Kill switch is off: skipping the scheduled refresh');
+	});
+});
+
+describe('upstream failures while seeding', () => {
 	it('returns a generic 502 and logs the NewsAPI error message when nothing is cached', async () => {
 		fetchSpy.mockResolvedValueOnce(
 			new Response(JSON.stringify({ status: 'error', code: 'rateLimited', message: 'Too many requests' }), { status: 429 }),
@@ -358,5 +455,6 @@ describe('upstream failures', () => {
 		expect((await call('/')).status).toBe(502);
 		expect((await call('/')).headers.get('X-News-Cache')).toBe('MISS');
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(await readKv()).not.toBeNull();
 	});
 });

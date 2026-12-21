@@ -23,8 +23,9 @@ Flags below were checked against Wrangler 4.171. If `npx wrangler --version` rep
    - `NEWSAPI_KEY` must be present. If it's missing, tell the user to run `! npx wrangler secret put NEWSAPI_KEY`.
    - `NEWS_ENABLED` must **not** be present. A secret with the same name as a var makes `wrangler deploy` fail (CLAUDE.md). Tell the user to delete it with `npx wrangler secret delete NEWS_ENABLED`.
 4. **Kill switch.** Read `NEWS_ENABLED` under `vars` in `wrangler.jsonc` and report its value. Anything other than `"true"` means the deployed Worker returns empty 200s. That isn't a failure, but say it plainly in the summary.
-5. **Build check.** `npx wrangler deploy --dry-run` must succeed. This compiles and checks the Worker without uploading it.
-6. **Tests.** `npm run format:check` and `npm test` must pass. The tests stub NewsAPI, so they cost no quota.
+5. **KV namespace.** `npx wrangler kv namespace list` must include the `id` given for the `NEWS_CACHE` binding in `wrangler.jsonc`. If it doesn't, stop: the deploy would fail or bind the wrong namespace.
+6. **Build check.** `npx wrangler deploy --dry-run` must succeed. This compiles and checks the Worker without uploading it.
+7. **Tests.** `npm run format:check` and `npm test` must pass. The tests stub NewsAPI, so they cost no quota.
 
 ## 2. Confirm
 
@@ -42,14 +43,14 @@ Then ask for an explicit yes to deploy. Anything other than a clear yes means st
 npx wrangler deploy --message "$(git log -1 --format='%h %s' | cut -c1-100)"
 ```
 
-The message ties the Cloudflare version to the git commit. Don't pass `--keep-vars`: the vars in `wrangler.jsonc`, including the kill switch, are the source of truth. From the output, note the deployed URL and the **Current Version ID**.
+The message ties the Cloudflare version to the git commit. Don't pass `--keep-vars`: the vars in `wrangler.jsonc`, including the kill switch, are the source of truth. From the output, note the deployed URL, the **Current Version ID**, and that the output lists the `0 */2 * * *` schedule. A changed Cron Trigger can take up to 15 minutes to take effect.
 
 ## 4. Smoke test production
 
 Use the `workers.dev` URL from the deploy output. The README has it: `https://news-api-worker.newsapi-org-proxy.workers.dev`.
 
 1. `curl -si -X OPTIONS -H 'Origin: https://main--site--org.aem.live' <url>`: expect `204` and `Access-Control-Allow-Origin` echoing that origin. This makes no NewsAPI call. Without an allowed `Origin` header the Worker sends no CORS headers, by design.
-2. One `curl -si "<url>?category=technology"`: expect `200` JSON and `X-News-Cache: MISS` or `HIT`. Run it only once: a `MISS` spends one of the 100 daily NewsAPI requests.
+2. One `curl -si "<url>?category=technology"`: expect `200` JSON and `X-News-Cache: HIT` (read from KV), or `MISS` if the category had never been stored (this spends one NewsAPI call and stores it). Run it only once. `STALE` means the entry is older than 6 hours, so the scheduled refreshes are failing: check the Worker's `Refresh failed` log lines.
 
 Show only status lines, `X-News-Cache`, and `articles.length` / `totalResults`.
 
