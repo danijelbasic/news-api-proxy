@@ -20,6 +20,11 @@ A lightweight Cloudflare Worker proxy for [NewsAPI.org](https://newsapi.org), bu
    npm install
    ```
 
+   Then enable the repo's git hooks, which block commits and pushes to `main` (work on a feature branch and open a PR instead):
+   ```bash
+   git config core.hooksPath .githooks
+   ```
+
 2. **Create a `.dev.vars` file in the project root:**
    ```env
    NEWSAPI_KEY=your_newsapi_org_api_key
