@@ -157,7 +157,8 @@ export default {
 		if (entry) {
 			cacheStatus = Date.now() - entry.fetchedAt > STALE_AFTER_MS ? 'STALE' : 'HIT';
 		} else {
-			// Only before the first refresh has written this category: fetch it once and store it.
+			// When the new version is first deployed, KV is empty, and the cron won't run for a while.
+			// Fetching a category on its first request covers that gap.
 			try {
 				const articles = await fetchHeadlines(env, category);
 				entry = { articles, fetchedAt: Date.now() };
