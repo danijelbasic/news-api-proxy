@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const BASE = 'https://worker.example';
 const TEST_ENV = { ...env, NEWSAPI_KEY: 'test-key', NEWS_ENABLED: 'true' };
 const THIRTY_MIN = 30 * 60 * 1000;
+const AEM_ORIGIN = 'https://main--site--org.aem.live';
 
 let worker;
 let fetchSpy;
+let errorSpy;
 
 function makeArticles(n, overrides = {}) {
 	return Array.from({ length: n }, (_, i) => ({
@@ -39,6 +41,8 @@ beforeEach(async () => {
 	vi.resetModules();
 	worker = (await import('../src/index.js')).default;
 	fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => upstreamOk(makeArticles(20)));
+	// Silences the Worker's error logging and lets tests assert on it.
+	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -59,18 +63,18 @@ describe('kill switch', () => {
 		['NEWSAPI_KEY is missing', { ...TEST_ENV, NEWSAPI_KEY: undefined }],
 		['NEWSAPI_KEY is an empty string', { ...TEST_ENV, NEWSAPI_KEY: '' }],
 	])('returns an empty 200 without calling upstream when %s', async (_, workerEnv) => {
-		const res = await call('/', {}, workerEnv);
+		const res = await call('/', { headers: { Origin: AEM_ORIGIN } }, workerEnv);
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe('');
 		expect(res.headers.get('Cache-Control')).toBe('no-store');
-		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe(AEM_ORIGIN);
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
 	// The switch is checked before OPTIONS handling, so a preflight gets 200 instead of 204.
 	// Browsers accept any 2xx preflight, so the CORS headers are what matter.
 	it('answers OPTIONS with an empty 200 and CORS headers while switched off', async () => {
-		const origin = 'https://main--site--org.aem.live';
+		const origin = AEM_ORIGIN;
 		const res = await call('/', { method: 'OPTIONS', headers: { Origin: origin } }, { ...TEST_ENV, NEWS_ENABLED: 'false' });
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe('');
@@ -83,7 +87,7 @@ describe('kill switch', () => {
 
 describe('methods and CORS', () => {
 	it('answers OPTIONS with 204 and CORS headers', async () => {
-		const res = await call('/', { method: 'OPTIONS' });
+		const res = await call('/', { method: 'OPTIONS', headers: { Origin: AEM_ORIGIN } });
 		expect(res.status).toBe(204);
 		expect(res.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
 		expect(res.headers.get('Cache-Control')).toBe('no-store');
@@ -98,18 +102,42 @@ describe('methods and CORS', () => {
 		expect(await res.json()).toEqual({ error: 'Method not allowed' });
 	});
 
-	it.each(['https://main--site--org.aem.live', 'https://main--site--org.aem.page', 'http://localhost:3000', 'http://127.0.0.1:3000'])(
-		'echoes the allowed origin %s',
-		async (origin) => {
-			const res = await call('/', { method: 'OPTIONS', headers: { Origin: origin } });
-			expect(res.headers.get('Access-Control-Allow-Origin')).toBe(origin);
-			expect(res.headers.get('Vary')).toBe('Origin');
-		},
-	);
+	it.each([
+		'https://main--site--org.aem.live',
+		'https://main--site--org.aem.page',
+		'http://localhost:3000',
+		'http://localhost',
+		'http://127.0.0.1:3000',
+	])('echoes the allowed origin %s', async (origin) => {
+		const res = await call('/', { method: 'OPTIONS', headers: { Origin: origin } });
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+		expect(res.headers.get('Vary')).toBe('Origin');
+	});
 
-	it('sends * to any other origin', async () => {
-		const res = await call('/', { method: 'OPTIONS', headers: { Origin: 'https://other.example' } });
-		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+	it('sends CORS headers on GET responses too', async () => {
+		const res = await call('/', { headers: { Origin: AEM_ORIGIN } });
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe(AEM_ORIGIN);
+	});
+
+	it.each([
+		['another site', 'https://other.example'],
+		['a lookalike suffix', 'https://evilaem.live'],
+		['an AEM name inside another domain', 'https://site.aem.live.evil.example'],
+		['an AEM host over plain http', 'http://main--site--org.aem.live'],
+		['localhost over https', 'https://localhost:3000'],
+		['the opaque "null" origin', 'null'],
+	])('sends no CORS headers to %s', async (_, origin) => {
+		const res = await call('/', { method: 'OPTIONS', headers: { Origin: origin } });
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+		expect(res.headers.get('Access-Control-Allow-Methods')).toBeNull();
+		expect(res.headers.get('Vary')).toBe('Origin');
+	});
+
+	it('still serves the data to callers without an Origin, just without CORS headers', async () => {
+		const res = await call('/');
+		expect(res.status).toBe(200);
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+		expect((await res.json()).articles).toHaveLength(8);
 	});
 });
 
@@ -180,6 +208,25 @@ describe('transformation', () => {
 
 		expect(last.image).toBe('');
 		expect(last.srcset).toBe('');
+	});
+
+	it.each([
+		['an empty string', ''],
+		['a relative path', '/images/a.jpg'],
+		['a protocol-relative URL', '//img.example/a.jpg'],
+		['a non-http scheme', 'data:image/png;base64,AAAA'],
+		['a scheme that only starts with "http"', 'httpx://img.example/a.jpg'],
+	])('leaves the image empty for %s', async (_, urlToImage) => {
+		fetchSpy.mockResolvedValueOnce(upstreamOk(makeArticles(1, { 0: { urlToImage } })));
+		const [article] = (await (await call('/')).json()).articles;
+		expect(article.image).toBe('');
+		expect(article.srcset).toBe('');
+	});
+
+	it('accepts plain http image URLs', async () => {
+		fetchSpy.mockResolvedValueOnce(upstreamOk(makeArticles(1, { 0: { urlToImage: 'http://img.example/a.jpg' } })));
+		const [article] = (await (await call('/')).json()).articles;
+		expect(new URL(article.image).searchParams.get('url')).toBe('http://img.example/a.jpg');
 	});
 });
 
@@ -272,28 +319,32 @@ describe('upstream failures', () => {
 		const body = await res.json();
 		expect(body.stale).toBe(true);
 		expect(body.articles).toHaveLength(8);
+		expect(errorSpy).toHaveBeenCalledWith('NewsAPI fetch failed for us:technology: NewsAPI HTTP 500 (serving stale cache)');
 	});
 
-	it('returns 502 with the NewsAPI error message when nothing is cached', async () => {
+	it('returns a generic 502 and logs the NewsAPI error message when nothing is cached', async () => {
 		fetchSpy.mockResolvedValueOnce(
 			new Response(JSON.stringify({ status: 'error', code: 'rateLimited', message: 'Too many requests' }), { status: 429 }),
 		);
 		const res = await call('/');
 		expect(res.status).toBe(502);
 		expect(res.headers.get('Cache-Control')).toBe('no-store');
-		expect(await res.json()).toEqual({ error: 'Unable to fetch news', details: 'Too many requests' });
+		expect(await res.json()).toEqual({ error: 'Unable to fetch news' });
+		expect(errorSpy).toHaveBeenCalledWith('NewsAPI fetch failed for us:technology: Too many requests');
 	});
 
-	it('falls back to the HTTP status when the error body is not JSON', async () => {
+	it('logs the HTTP status when the error body is not JSON', async () => {
 		fetchSpy.mockResolvedValueOnce(new Response('Bad Gateway', { status: 503 }));
-		expect(await (await call('/')).json()).toEqual({ error: 'Unable to fetch news', details: 'NewsAPI HTTP 503' });
+		expect(await (await call('/')).json()).toEqual({ error: 'Unable to fetch news' });
+		expect(errorSpy).toHaveBeenCalledWith('NewsAPI fetch failed for us:technology: NewsAPI HTTP 503');
 	});
 
 	it('returns 502 when the upstream call times out', async () => {
 		fetchSpy.mockRejectedValueOnce(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
 		const res = await call('/');
 		expect(res.status).toBe(502);
-		expect((await res.json()).details).toBe('The operation was aborted due to timeout');
+		expect(await res.json()).toEqual({ error: 'Unable to fetch news' });
+		expect(errorSpy).toHaveBeenCalledWith('NewsAPI fetch failed for us:technology: The operation was aborted due to timeout');
 	});
 
 	it('does not cache a failure', async () => {

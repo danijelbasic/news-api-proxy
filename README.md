@@ -7,7 +7,7 @@ A lightweight Cloudflare Worker proxy for [NewsAPI.org](https://newsapi.org), bu
 - **In-memory caching:** Caches upstream NewsAPI responses by `(country, category)` for **30 minutes** to stay well within NewsAPI's 100-requests/day Developer quota.
 - **Built-in pagination:** Slices cached results by `page` and `pageSize` without consuming extra upstream API requests.
 - **Responsive WebP image optimization:** Wraps image URLs with [wsrv.nl](https://wsrv.nl) to generate `400w`, `600w`, and `800w` `16:9` WebP `srcset` variants.
-- **CORS support:** Allows requests from `localhost`, `127.0.0.1`, `*.aem.page`, and `*.aem.live`.
+- **CORS support:** Allows browser requests from `http://localhost`, `http://127.0.0.1` (any port), `https://*.aem.page`, and `https://*.aem.live`. Other origins get no CORS headers.
 - **Stale fallback:** Serves cached articles if NewsAPI fails or hits a rate limit.
 - **Kill switch:** Set `NEWS_ENABLED` in `wrangler.jsonc` to anything other than `"true"` (and redeploy) to make the Worker return an empty `200` without calling NewsAPI.
 

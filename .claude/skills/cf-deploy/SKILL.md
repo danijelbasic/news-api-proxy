@@ -24,7 +24,7 @@ Flags below were checked against Wrangler 4.171. If `npx wrangler --version` rep
    - `NEWS_ENABLED` must **not** be present. A secret with the same name as a var makes `wrangler deploy` fail (CLAUDE.md). Tell the user to delete it with `npx wrangler secret delete NEWS_ENABLED`.
 4. **Kill switch.** Read `NEWS_ENABLED` under `vars` in `wrangler.jsonc` and report its value. Anything other than `"true"` means the deployed Worker returns empty 200s. That isn't a failure, but say it plainly in the summary.
 5. **Build check.** `npx wrangler deploy --dry-run` must succeed. This compiles and checks the Worker without uploading it.
-6. **Tests.** `npx vitest run` must pass. The tests stub NewsAPI, so they cost no quota.
+6. **Tests.** `npm run format:check` and `npm test` must pass. The tests stub NewsAPI, so they cost no quota.
 
 ## 2. Confirm
 
@@ -48,14 +48,14 @@ The message ties the Cloudflare version to the git commit. Don't pass `--keep-va
 
 Use the `workers.dev` URL from the deploy output. The README has it: `https://news-api-worker.newsapi-org-proxy.workers.dev`.
 
-1. `curl -si -X OPTIONS <url>`: expect `204` and `Access-Control-Allow-Origin`. This makes no NewsAPI call.
+1. `curl -si -X OPTIONS -H 'Origin: https://main--site--org.aem.live' <url>`: expect `204` and `Access-Control-Allow-Origin` echoing that origin. This makes no NewsAPI call. Without an allowed `Origin` header the Worker sends no CORS headers, by design.
 2. One `curl -si "<url>?category=technology&country=us"`: expect `200` JSON and `X-News-Cache: MISS` or `HIT`. Run it only once: a `MISS` spends one of the 100 daily NewsAPI requests.
 
 Show only status lines, `X-News-Cache`, and `articles.length` / `totalResults`.
 
 How to read the results:
 - An empty-body `200` means the kill switch is off. That's expected if step 1.4 said so, and a failure otherwise.
-- A `502` means the upstream call failed. Show the `details` field.
+- A `502` means the upstream call failed. The response body is generic: the reason is in the Worker's `NewsAPI fetch failed` log line (Cloudflare dashboard, Workers, `news-api-worker`, Observability). Don't retry the request to find out: each retry spends another NewsAPI call.
 
 ## 5. Report, and roll back if needed
 
