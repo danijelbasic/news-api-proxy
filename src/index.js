@@ -1,6 +1,7 @@
 const ALLOWED_CATEGORIES = new Set(['business', 'entertainment', 'general', 'health', 'science', 'sports', 'technology']);
 
-const ALLOWED_COUNTRIES = new Set(['us', 'gb', 'ca', 'au', 'in', 'de', 'fr', 'it', 'jp', 'br']);
+// NewsAPI's top-headlines endpoint only supports the US, so the country is fixed and the `country` query parameter is ignored.
+const COUNTRY = 'us';
 
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const UPSTREAM_TIMEOUT_MS = 5000;
@@ -97,13 +98,11 @@ export default {
 		const url = new URL(request.url);
 		const rawCategory = (url.searchParams.get('category') || 'technology').toLowerCase().trim();
 		const category = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : 'technology';
-		const rawCountry = (url.searchParams.get('country') || 'us').toLowerCase().trim();
-		const country = ALLOWED_COUNTRIES.has(rawCountry) ? rawCountry : 'us';
 		const pageSize = Math.min(Math.max(Math.floor(Number(url.searchParams.get('pageSize'))) || 8, 1), 24);
 		const page = Math.max(Math.floor(Number(url.searchParams.get('page'))) || 1, 1);
 
 		// Cache by filter combo only — page & pageSize changes cost 0 NewsAPI requests
-		const cacheKey = `${country}:${category}`;
+		const cacheKey = `${COUNTRY}:${category}`;
 		const cached = memoryCache.get(cacheKey);
 		const now = Date.now();
 		let articlesList;
@@ -113,7 +112,7 @@ export default {
 			articlesList = cached.articles;
 		} else {
 			const upstream = new URL(env.NEWSAPI_URL);
-			upstream.searchParams.set('country', country);
+			upstream.searchParams.set('country', COUNTRY);
 			upstream.searchParams.set('category', category);
 			upstream.searchParams.set('pageSize', '60');
 

@@ -49,7 +49,7 @@ The message ties the Cloudflare version to the git commit. Don't pass `--keep-va
 Use the `workers.dev` URL from the deploy output. The README has it: `https://news-api-worker.newsapi-org-proxy.workers.dev`.
 
 1. `curl -si -X OPTIONS -H 'Origin: https://main--site--org.aem.live' <url>`: expect `204` and `Access-Control-Allow-Origin` echoing that origin. This makes no NewsAPI call. Without an allowed `Origin` header the Worker sends no CORS headers, by design.
-2. One `curl -si "<url>?category=technology&country=us"`: expect `200` JSON and `X-News-Cache: MISS` or `HIT`. Run it only once: a `MISS` spends one of the 100 daily NewsAPI requests.
+2. One `curl -si "<url>?category=technology"`: expect `200` JSON and `X-News-Cache: MISS` or `HIT`. Run it only once: a `MISS` spends one of the 100 daily NewsAPI requests.
 
 Show only status lines, `X-News-Cache`, and `articles.length` / `totalResults`.
 

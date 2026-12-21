@@ -156,16 +156,22 @@ describe('upstream request', () => {
 		expect(init.signal).toBeInstanceOf(AbortSignal);
 	});
 
-	it('passes allowed country and category through, normalized', async () => {
-		await call('/?country=%20GB%20&category=Sports');
-		expect(upstreamUrl().searchParams.get('country')).toBe('gb');
+	it('passes an allowed category through, normalized', async () => {
+		await call('/?category=%20Sports%20');
 		expect(upstreamUrl().searchParams.get('category')).toBe('sports');
 	});
 
-	it('falls back to defaults for values outside the allowlists', async () => {
-		await call('/?country=zz&category=politics');
-		expect(upstreamUrl().searchParams.get('country')).toBe('us');
+	it('falls back to technology for a category outside the allowlist', async () => {
+		await call('/?category=politics');
 		expect(upstreamUrl().searchParams.get('category')).toBe('technology');
+	});
+
+	it('ignores country: always fetches us and shares the us cache entry', async () => {
+		await call('/?country=gb');
+		expect(upstreamUrl().searchParams.get('country')).toBe('us');
+		const res = await call('/?country=de');
+		expect(res.headers.get('X-News-Cache')).toBe('HIT');
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
 	});
 
 	it('ignores q: it is not forwarded and does not create a new cache entry', async () => {
@@ -283,11 +289,11 @@ describe('caching', () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 	});
 
-	it('caches each country and category combination separately', async () => {
-		await call('/?country=us');
-		await call('/?country=gb');
-		await call('/?country=gb&category=health');
-		expect(fetchSpy).toHaveBeenCalledTimes(3);
+	it('caches each category separately', async () => {
+		await call('/?category=technology');
+		await call('/?category=health');
+		await call('/?category=health');
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
 	});
 
 	it('fetches again once the 30-minute TTL has passed', async () => {
