@@ -47,15 +47,36 @@ afterEach(() => {
 });
 
 describe('kill switch', () => {
+	// Anything other than exactly the string 'true' switches the Worker off.
 	it.each([
-		['NEWS_ENABLED is not "true"', { ...TEST_ENV, NEWS_ENABLED: 'false' }],
+		['NEWS_ENABLED is "false"', { ...TEST_ENV, NEWS_ENABLED: 'false' }],
+		['NEWS_ENABLED is "TRUE" (case matters)', { ...TEST_ENV, NEWS_ENABLED: 'TRUE' }],
+		['NEWS_ENABLED is " true" (no trimming)', { ...TEST_ENV, NEWS_ENABLED: ' true' }],
+		['NEWS_ENABLED is "1"', { ...TEST_ENV, NEWS_ENABLED: '1' }],
+		['NEWS_ENABLED is an empty string', { ...TEST_ENV, NEWS_ENABLED: '' }],
+		['NEWS_ENABLED is the boolean true, not a string', { ...TEST_ENV, NEWS_ENABLED: true }],
+		['NEWS_ENABLED is missing', { ...TEST_ENV, NEWS_ENABLED: undefined }],
 		['NEWSAPI_KEY is missing', { ...TEST_ENV, NEWSAPI_KEY: undefined }],
+		['NEWSAPI_KEY is an empty string', { ...TEST_ENV, NEWSAPI_KEY: '' }],
 	])('returns an empty 200 without calling upstream when %s', async (_, workerEnv) => {
 		const res = await call('/', {}, workerEnv);
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe('');
 		expect(res.headers.get('Cache-Control')).toBe('no-store');
 		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	// The switch is checked before OPTIONS handling, so a preflight gets 200 instead of 204.
+	// Browsers accept any 2xx preflight, so the CORS headers are what matter.
+	it('answers OPTIONS with an empty 200 and CORS headers while switched off', async () => {
+		const origin = 'https://main--site--org.aem.live';
+		const res = await call('/', { method: 'OPTIONS', headers: { Origin: origin } }, { ...TEST_ENV, NEWS_ENABLED: 'false' });
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe('');
+		expect(res.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+		expect(res.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
+		expect(res.headers.get('Cache-Control')).toBe('no-store');
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 });
