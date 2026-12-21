@@ -11,6 +11,14 @@ A lightweight Cloudflare Worker proxy for [NewsAPI.org](https://newsapi.org), bu
 - **Keeps the last good data:** If a refresh fails, the previous articles stay in KV and are served; data older than 6 hours is flagged with `stale: true`.
 - **Kill switch:** Set `NEWS_ENABLED` in `wrangler.jsonc` to anything other than `"true"` (and redeploy) to make the Worker return an empty `200` without calling NewsAPI.
 
+## Architecture
+
+Diagrams in [`docs/architecture.md`](docs/architecture.md) (Mermaid, rendered by GitHub):
+
+- [**Components**](docs/architecture.md#components): the news-feed block, the Worker's two handlers, the Cron Trigger, Workers KV, NewsAPI and the `wsrv.nl` image proxy, and how they connect.
+- [**Request handling**](docs/architecture.md#request-handling): a sequence diagram of one request, from CORS and the kill switch to the KV read, the first-request fetch for a category that was never stored, and the paginated response.
+- [**Scheduled refresh**](docs/architecture.md#scheduled-refresh): a sequence diagram of the Cron Trigger run that refreshes all 7 categories every 2 hours.
+
 ## Caching and the NewsAPI quota
 
 The NewsAPI Developer plan allows **100 requests a day**. News is fetched for the US only (see below), so there are 7 cache keys, one per category (`us:<category>`).
