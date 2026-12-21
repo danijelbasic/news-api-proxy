@@ -37,7 +37,7 @@ If it isn't ready by the timeout, read the background task's output and report t
 ## 4. Smoke test
 
 1. `curl -si -X OPTIONS -H 'Origin: http://localhost:3000' http://127.0.0.1:8787`: expect `204` and `Access-Control-Allow-Origin: http://localhost:3000` (no upstream call). Without an allowed `Origin` header the Worker sends no CORS headers, by design.
-2. `curl -si "http://127.0.0.1:8787?category=technology&country=us"`: expect `200` JSON and `X-News-Cache: MISS` (`HIT` if this server was already warm).
+2. `curl -si "http://127.0.0.1:8787?category=technology"`: expect `200` JSON and `X-News-Cache: MISS` (`HIT` if this server was already warm).
 3. Run the same request again: expect `X-News-Cache: HIT`, which shows the cache works without a second upstream call.
 
 Show only the status line, the `X-News-Cache` header, and the article count/`totalResults`, not the full JSON.
