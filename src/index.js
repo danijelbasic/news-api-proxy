@@ -6,16 +6,31 @@ const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const UPSTREAM_TIMEOUT_MS = 5000;
 const memoryCache = new Map();
 
-function getCorsHeaders(origin) {
-	const isAllowed =
-		!origin ||
-		origin.startsWith('http://localhost:') ||
-		origin.startsWith('http://127.0.0.1:') ||
-		origin.endsWith('.aem.page') ||
-		origin.endsWith('.aem.live');
+function parseUrl(value) {
+	try {
+		return new URL(value);
+	} catch {
+		return null;
+	}
+}
 
+function isAllowedOrigin(origin) {
+	const url = parseUrl(origin);
+	if (!url) return false;
+	if (url.protocol === 'http:') {
+		return url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+	}
+	return url.protocol === 'https:' && (url.hostname.endsWith('.aem.page') || url.hostname.endsWith('.aem.live'));
+}
+
+// Allowed origins are echoed back. Any other origin (or none) gets no CORS headers,
+// so browsers on other sites can't read the response.
+function getCorsHeaders(origin) {
+	if (!isAllowedOrigin(origin)) {
+		return { Vary: 'Origin' };
+	}
 	return {
-		'Access-Control-Allow-Origin': isAllowed && origin ? origin : '*',
+		'Access-Control-Allow-Origin': origin,
 		'Access-Control-Allow-Methods': 'GET, OPTIONS',
 		'Access-Control-Allow-Headers': 'Content-Type',
 		Vary: 'Origin',
@@ -46,7 +61,8 @@ function buildWsrvUrl(rawUrl, width) {
 }
 
 function buildResponsiveImage(rawUrl) {
-	if (!rawUrl || !rawUrl.startsWith('http')) {
+	const url = parseUrl(rawUrl);
+	if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
 		return { image: '', srcset: '' };
 	}
 
@@ -131,13 +147,14 @@ export default {
 				memoryCache.set(cacheKey, { articles: articlesList, timestamp: now });
 				cacheStatus = 'MISS';
 			} catch (err) {
+				console.error(`NewsAPI fetch failed for ${cacheKey}: ${err.message}${cached ? ' (serving stale cache)' : ''}`);
 				if (cached) {
 					articlesList = cached.articles;
 					cacheStatus = 'STALE-FALLBACK';
 				} else {
 					return respond(corsHeaders, {
 						status: 502,
-						payload: { error: 'Unable to fetch news', details: err.message },
+						payload: { error: 'Unable to fetch news' },
 					});
 				}
 			}

@@ -20,7 +20,7 @@ Work from the repo root. The NewsAPI Developer quota is 100 requests/day, so mak
 
 ## 2. Run the tests
 
-Run `npx vitest run`. It takes about a second and uses no NewsAPI quota (upstream is stubbed). Note the pass/fail count and the names of any failing tests for the report.
+Run `npm test`. It takes about a second and uses no NewsAPI quota (upstream is stubbed). Note the pass/fail count and the names of any failing tests for the report.
 
 Don't stop on failures: start the server anyway, because a common reason to run it is to debug a failing test. A failure here does mean the code isn't ready to deploy (the cf-deploy skill and the required `test` check on PRs both block on it).
 
@@ -36,7 +36,7 @@ If it isn't ready by the timeout, read the background task's output and report t
 
 ## 4. Smoke test
 
-1. `curl -si -X OPTIONS http://127.0.0.1:8787`: expect `204` and `Access-Control-Allow-Origin` (no upstream call).
+1. `curl -si -X OPTIONS -H 'Origin: http://localhost:3000' http://127.0.0.1:8787`: expect `204` and `Access-Control-Allow-Origin: http://localhost:3000` (no upstream call). Without an allowed `Origin` header the Worker sends no CORS headers, by design.
 2. `curl -si "http://127.0.0.1:8787?category=technology&country=us"`: expect `200` JSON and `X-News-Cache: MISS` (`HIT` if this server was already warm).
 3. Run the same request again: expect `X-News-Cache: HIT`, which shows the cache works without a second upstream call.
 
@@ -44,7 +44,7 @@ Show only the status line, the `X-News-Cache` header, and the article count/`tot
 
 How to read the results:
 - A `200` with an **empty body** means the kill switch is active (`NEWS_ENABLED` is not `"true"`, or `NEWSAPI_KEY` is missing at runtime). Report it as that, not as a crash.
-- A `502` means the upstream call failed. Show the `details` field (e.g. invalid key or rate limit).
+- A `502` means the upstream call failed. The response body is generic: read the reason (e.g. invalid key, rate limit, timeout) from the `NewsAPI fetch failed` line in the background task's output.
 
 ## 5. Report
 

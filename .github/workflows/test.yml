@@ -24,5 +24,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run format:check
       # NewsAPI is stubbed in the tests: no secrets needed, no quota used.
-      - run: npx vitest run
+      - run: npm test

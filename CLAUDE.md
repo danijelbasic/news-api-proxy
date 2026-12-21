@@ -11,13 +11,14 @@ A single-file Cloudflare Worker (`src/index.js`, plain JS, no build step) that p
 ## Commands
 
 - `npm run dev` / `npx wrangler dev`: local server on `http://127.0.0.1:8787`
-- `npm test`: Vitest inside the Workers runtime (`@cloudflare/vitest-plugin`, config from `wrangler.jsonc`)
+- `npm test`: one Vitest run inside the Workers runtime (`@cloudflare/vitest-plugin`, config from `wrangler.jsonc`); `npm run test:watch` for watch mode
+- `npm run format` / `npm run format:check`: Prettier on `src` and `test`
 - Single test: `npx vitest run -t "<test name>"` or `npx vitest run test/index.spec.js`
 - `npx wrangler deploy`: deploy; secrets via `npx wrangler secret put NEWSAPI_KEY` or `npx wrangler secret bulk .dev.vars`
 
-There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, semicolons, printWidth 140.
+There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, semicolons, printWidth 140. `package-lock.json` uses tab indentation too; npm may rewrite it with spaces when installing, so restore the tabs before committing to keep the diff readable.
 
-`test/index.spec.js` covers the kill switch, CORS, input normalization, pagination, transformation, caching (TTL via fake `Date`) and upstream failures. It stubs upstream calls with `vi.spyOn(globalThis, 'fetch')`, so tests never call NewsAPI, and re-imports the Worker in `beforeEach` so each test starts with an empty module-level cache. `npm test` starts Vitest in watch mode; use `npx vitest run` for a single run. The `test` job in `.github/workflows/test.yml` runs the suite on every PR and is a required check in the "Protect main" ruleset, so a PR with failing tests can't be merged.
+`test/index.spec.js` covers the kill switch, CORS, input normalization, pagination, transformation, caching (TTL via fake `Date`) and upstream failures. It stubs upstream calls with `vi.spyOn(globalThis, 'fetch')`, so tests never call NewsAPI, and re-imports the Worker in `beforeEach` so each test starts with an empty module-level cache. It also spies on `console.error`, which silences the Worker's error logs and lets tests assert on them. The `test` job in `.github/workflows/test.yml` runs `npm run format:check` and `npm test` on every PR and is a required check in the "Protect main" ruleset, so a PR with failing tests or unformatted code can't be merged. Dependabot (`.github/dependabot.yml`) opens weekly grouped update PRs for GitHub Actions and npm.
 
 ## Configuration
 
@@ -27,8 +28,8 @@ There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, 
 
 ## Request flow (src/index.js)
 
-1. CORS: the request's origin is echoed back if it is `localhost`, `127.0.0.1`, `*.aem.page` or `*.aem.live`; any other origin gets `*`. Only `GET` and `OPTIONS` are accepted.
+1. CORS: the request's origin is echoed back if it is `http://localhost` or `http://127.0.0.1` (any port), or `https://*.aem.page` / `https://*.aem.live`. Any other origin, or no `Origin` header, gets no CORS headers (only `Vary: Origin`), so browsers on other sites can't read the response. Non-browser callers are still served. Only `GET` and `OPTIONS` are accepted.
 2. Input normalization: `category` is checked against an allowlist (default `technology`), `country` is checked against an allowlist (`us`, `gb`, `ca`, `au`, `in`, `de`, `fr`, `it`, `jp`, `br`; default `us`), `pageSize` is floored and clamped to 1–24 (default 8), and `page` is floored and at least 1. There is no `q` keyword filter: it was removed because every distinct value cost a NewsAPI call.
-3. Caching: a module-level `Map` in each isolate, keyed by `country:category`, with a 30-minute TTL. On a cache miss the Worker fetches upstream with `pageSize=60` and a 5-second timeout, so pagination is just slicing the cached list and costs no extra NewsAPI calls. The NewsAPI Developer tier allows 100 requests/day, which is why this design exists. If the upstream call fails, any expired entry is served instead (`stale: true`, `X-News-Cache: STALE-FALLBACK`). If nothing is cached, the Worker returns 502.
-4. Transformation, applied before caching: articles with no title or titled `[Removed]` are dropped, and `urlToImage` is rewritten into `wsrv.nl` 16:9 WebP URLs (`image` = 800w, plus a `srcset` with 400w, 600w and 800w).
+3. Caching: a module-level `Map` in each isolate, keyed by `country:category`, with a 30-minute TTL. On a cache miss the Worker fetches upstream with `pageSize=60` and a 5-second timeout, so pagination is just slicing the cached list and costs no extra NewsAPI calls. The NewsAPI Developer tier allows 100 requests/day, which is why this design exists. If the upstream call fails, any expired entry is served instead (`stale: true`, `X-News-Cache: STALE-FALLBACK`). If nothing is cached, the Worker returns 502 with a generic `{ "error": "Unable to fetch news" }`. The reason (NewsAPI message, HTTP status or timeout) is only logged with `console.error`, never sent to the client.
+4. Transformation, applied before caching: articles with no title or titled `[Removed]` are dropped, and `urlToImage` (only if it parses as an `http:` or `https:` URL, else `image` and `srcset` are empty) is rewritten into `wsrv.nl` 16:9 WebP URLs (`image` = 800w, plus a `srcset` with 400w, 600w and 800w).
 5. All responses (including kill-switch, 405 and 502) go through the `respond()` helper and send `Cache-Control: no-store` so the edge and browsers never cache them, plus `X-News-Cache: HIT|MISS|STALE-FALLBACK` for debugging.
