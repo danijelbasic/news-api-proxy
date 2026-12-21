@@ -1,0 +1,49 @@
+---
+name: local-dev
+description: Run the news-api-worker locally with wrangler dev on http://127.0.0.1:8787 and smoke-test it. Use when asked to run, start, serve or deploy the Worker locally.
+---
+
+# Run the Worker locally
+
+Work from the repo root. The NewsAPI Developer quota is 100 requests/day, so make as few upstream calls as possible.
+
+## 1. Preflight
+
+1. If `node_modules` is missing, run `npm install`.
+2. Check the secret **without printing it**:
+   ```bash
+   test -f .dev.vars && grep -q '^NEWSAPI_KEY=.\+' .dev.vars && echo ok || echo missing
+   ```
+   If the result is `missing`, stop. Tell the user to create `.dev.vars` with `NEWSAPI_KEY=<their key>` (README, "Local Development" step 2). Never `cat` or echo `.dev.vars`.
+3. Check the kill switch override: `grep -q '^NEWS_ENABLED=' .dev.vars && echo set`. If it is set, warn that it overrides `NEWS_ENABLED` in `wrangler.jsonc` and should be removed (see CLAUDE.md).
+4. Check the port: `lsof -nP -iTCP:8787 -sTCP:LISTEN`. If something is already listening, don't start a second server. Skip to step 3 and smoke-test the running one.
+
+## 2. Start the server
+
+Run `npx wrangler dev` with the Bash tool's `run_in_background: true`, so it keeps running after this turn. Write down the task id it returns.
+
+Wait for it to be ready with an until-loop, not a bare sleep, for example with a 60 s timeout:
+```bash
+until curl -s -o /dev/null http://127.0.0.1:8787 -X OPTIONS; do sleep 1; done
+```
+If it isn't ready by the timeout, read the background task's output and report the wrangler error.
+
+## 3. Smoke test
+
+1. `curl -si -X OPTIONS http://127.0.0.1:8787`: expect `204` and `Access-Control-Allow-Origin` (no upstream call).
+2. `curl -si "http://127.0.0.1:8787?category=technology&country=us"`: expect `200` JSON and `X-News-Cache: MISS` (`HIT` if this server was already warm).
+3. Run the same request again: expect `X-News-Cache: HIT`, which shows the cache works without a second upstream call.
+
+Show only the status line, the `X-News-Cache` header, and the article count/`totalResults`, not the full JSON.
+
+How to read the results:
+- A `200` with an **empty body** means the kill switch is active (`NEWS_ENABLED` is not `"true"`, or `NEWSAPI_KEY` is missing at runtime). Report it as that, not as a crash.
+- A `502` means the upstream call failed. Show the `details` field (e.g. invalid key or rate limit).
+
+## 4. Report
+
+Tell the user:
+- the URL: `http://127.0.0.1:8787`
+- pass/fail for each check
+- how to stop it: TaskStop with the background task id (only the server this skill started), or Ctrl-C if they run it themselves with `! npm run dev`
+- for debugging, the Local Explorer: `http://127.0.0.1:8787/cdn-cgi/local/explorer/api` (see AGENTS.md)
