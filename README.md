@@ -40,10 +40,7 @@ Why not an in-memory cache: each Worker instance and Cloudflare location had its
    npm install
    ```
 
-   Then enable the repo's git hooks, which block commits and pushes to `main` (work on a feature branch and open a PR instead):
-   ```bash
-   git config core.hooksPath .githooks
-   ```
+   This also enables the repo's git hooks in `.githooks` (the `prepare` script sets `core.hooksPath`), which block commits and pushes to `main`: work on a feature branch and open a PR instead.
 
 2. **Create a `.dev.vars` file in the project root:**
    ```env

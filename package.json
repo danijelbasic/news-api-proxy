@@ -9,7 +9,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "format": "prettier --write src test",
-    "format:check": "prettier --check src test"
+    "format:check": "prettier --check src test",
+    "prepare": "git config core.hooksPath .githooks"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",

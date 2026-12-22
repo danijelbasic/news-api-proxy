@@ -1,5 +1,5 @@
 #!/bin/sh
-# Block pushes that update main on the remote. Enable with: git config core.hooksPath .githooks
+# Block pushes that update main on the remote. Enabled by `npm install` (the prepare script sets core.hooksPath)
 # git passes "<local ref> <local sha> <remote ref> <remote sha>" lines on stdin.
 while read -r local_ref local_sha remote_ref remote_sha; do
 	if [ "$remote_ref" = "refs/heads/main" ]; then
