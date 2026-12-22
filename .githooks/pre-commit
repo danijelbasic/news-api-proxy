@@ -1,5 +1,5 @@
 #!/bin/sh
-# Block commits directly on main. Enable with: git config core.hooksPath .githooks
+# Block commits directly on main. Enabled by `npm install` (the prepare script sets core.hooksPath)
 branch=$(git branch --show-current)
 if [ "$branch" = "main" ]; then
 	echo "pre-commit: committing to main is blocked. Create a feature branch first: git switch -c <name>" >&2
