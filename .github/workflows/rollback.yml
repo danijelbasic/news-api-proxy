@@ -1,0 +1,62 @@
+name: Rollback
+
+# Manual only: Actions tab, "Rollback", "Run workflow", or
+#   gh workflow run rollback.yml -f reason="..." [-f version_id=<version id>]
+# Note: the next merge to main that changes the Worker deploys main again, so fix or revert the bad change in a PR.
+on:
+  workflow_dispatch:
+    inputs:
+      version_id:
+        description: 'Version ID to roll back to (empty: the version before the current one). List them with: npx wrangler deployments list'
+        required: false
+        type: string
+      reason:
+        description: 'Why you are rolling back (stored as the deployment message)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://news-api-worker.newsapi-org-proxy.workers.dev
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # Inputs go through env, never straight into the script, so they can't inject shell code.
+      VERSION_ID: ${{ inputs.version_id }}
+      REASON: ${{ inputs.reason }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Show the current deployment
+        run: npx wrangler deployments status
+      - name: Roll back
+        run: |
+          args=()
+          if [ -n "$VERSION_ID" ]; then
+            if ! [[ "$VERSION_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+              echo "::error::version_id must be a full version ID, for example 68cfb0d4-90e6-4375-9931-aa20acd2066d"
+              exit 1
+            fi
+            args+=("$VERSION_ID")
+          fi
+          npx wrangler rollback "${args[@]}" --message "Rollback by ${GITHUB_ACTOR}: ${REASON:0:90}" --yes
+      - name: Show the new deployment
+        run: npx wrangler deployments status
+      - name: Smoke test
+        run: scripts/smoke-test.sh

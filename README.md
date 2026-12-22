@@ -64,6 +64,28 @@ Why not an in-memory cache: each Worker instance and Cloudflare location had its
 
 ## Deployment
 
+### Automatic (GitHub Actions)
+
+Every merge to `main` that changes `src/`, `wrangler.jsonc`, `package.json`, `package-lock.json` or the smoke test is deployed to production by the **Deploy** workflow ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)): it runs the format check and tests, `wrangler deploy --message "<sha> <subject>"`, then [`scripts/smoke-test.sh`](scripts/smoke-test.sh). There is no approval step. To redeploy `main` without a new commit, run the workflow manually (Actions tab, or `gh workflow run deploy.yml`).
+
+One-time setup: two repository secrets.
+
+1. `CLOUDFLARE_API_TOKEN`: in the Cloudflare dashboard, **My Profile → API Tokens** (or **Manage Account → Account API Tokens**), create a token from the **Edit Cloudflare Workers** template, limited to this account. Then `gh secret set CLOUDFLARE_API_TOKEN` and paste it.
+2. `CLOUDFLARE_ACCOUNT_ID`: shown by `npx wrangler whoami`. Then `gh secret set CLOUDFLARE_ACCOUNT_ID`.
+
+`NEWSAPI_KEY` stays a Cloudflare secret; deploys don't touch it, so GitHub never sees it.
+
+### Rollback
+
+A rollback switches production back to an earlier, already uploaded version:
+
+- **GitHub:** Actions tab → **Rollback** → **Run workflow**, with a reason and optionally a version ID (empty: the version before the current one), or `gh workflow run rollback.yml -f reason="..." [-f version_id=<id>]`. It runs the same smoke test afterwards.
+- **Locally:** `npx wrangler rollback [<version-id>] --message "<reason>" --yes`. List versions with `npx wrangler deployments list`.
+
+`main` still contains the bad change after a rollback, and the next merge that triggers the Deploy workflow deploys it again: fix or revert it in a PR.
+
+### Manual
+
 1. **Upload your API key secret to Cloudflare:**
    ```bash
    npx wrangler secret put NEWSAPI_KEY
@@ -78,8 +100,8 @@ Why not an in-memory cache: each Worker instance and Cloudflare location had its
    npx wrangler deploy
    ```
 3. **Test the Worker:**
-    ```bash
-   curl -i "https://news-api-worker.newsapi-org-proxy.workers.dev?category=technology"
+   ```bash
+   scripts/smoke-test.sh
    ```
 
 ---
