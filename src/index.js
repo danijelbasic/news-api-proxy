@@ -5,6 +5,8 @@ const ALLOWED_CATEGORIES = new Set(CATEGORIES);
 const COUNTRY = 'us';
 
 const UPSTREAM_TIMEOUT_MS = 5000;
+// NewsAPI's maximum page size. One call costs the same whatever the size, so each refresh fetches as many articles as allowed.
+const UPSTREAM_PAGE_SIZE = 100;
 // The Cron Trigger refreshes every 2 hours; data older than this means several refreshes in a row failed.
 const STALE_AFTER_MS = 6 * 60 * 60 * 1000;
 
@@ -90,7 +92,7 @@ async function fetchHeadlines(env, category) {
 	const upstream = new URL(env.NEWSAPI_URL);
 	upstream.searchParams.set('country', COUNTRY);
 	upstream.searchParams.set('category', category);
-	upstream.searchParams.set('pageSize', '60');
+	upstream.searchParams.set('pageSize', String(UPSTREAM_PAGE_SIZE));
 
 	const res = await fetch(upstream.toString(), {
 		headers: {

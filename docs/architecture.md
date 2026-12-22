@@ -70,7 +70,7 @@ sequenceDiagram
             Note over W: Older than 6 h: X-News-Cache STALE, stale true.<br/>Otherwise: HIT
         else Key never stored (first request after the first deploy)
             KV-->>W: null
-            W->>N: GET top-headlines?country=us&category=sports&pageSize=60 (5 s timeout)
+            W->>N: GET top-headlines?country=us&category=sports&pageSize=100 (5 s timeout)
             alt NewsAPI answers
                 N-->>W: articles
                 Note over W: Drop removed or untitled articles,<br/>build wsrv.nl image URLs
@@ -105,7 +105,7 @@ sequenceDiagram
         Note over W: Log "skipping the scheduled refresh", no calls
     else Kill switch on
         loop For each of the 7 categories, one at a time
-            W->>N: GET top-headlines?country=us&category=…&pageSize=60
+            W->>N: GET top-headlines?country=us&category=…&pageSize=100
             alt NewsAPI answers
                 N-->>W: articles
                 W->>KV: put("us:category", { articles, fetchedAt: now })
