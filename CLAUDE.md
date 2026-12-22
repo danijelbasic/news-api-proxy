@@ -14,11 +14,13 @@ A single-file Cloudflare Worker (`src/index.js`, plain JS, no build step) that p
 - `npm test`: one Vitest run inside the Workers runtime (`@cloudflare/vitest-plugin`, config from `wrangler.jsonc`); `npm run test:watch` for watch mode
 - `npm run format` / `npm run format:check`: Prettier on `src` and `test`
 - Single test: `npx vitest run -t "<test name>"` or `npx vitest run test/index.spec.js`
-- `npx wrangler deploy`: deploy; secrets via `npx wrangler secret put NEWSAPI_KEY` or `npx wrangler secret bulk .dev.vars`
+- `npx wrangler deploy`: manual deploy (normally the Deploy workflow deploys `main`); `scripts/smoke-test.sh [url]` checks a deployed Worker; secrets via `npx wrangler secret put NEWSAPI_KEY` or `npx wrangler secret bulk .dev.vars`
 
 There is no lint script. Formatting follows `.prettierrc`: tabs, single quotes, semicolons, printWidth 140. `package.json` and `package-lock.json` are the exception: they use npm's 2-space indentation (set in `.editorconfig`), so npm and Dependabot don't produce whitespace diffs.
 
 `test/index.spec.js` covers the kill switch, CORS, input normalization, pagination, transformation, caching in KV, the scheduled refresh (`worker.scheduled()` with `createScheduledController`) and upstream failures. It stubs upstream calls with `vi.spyOn(globalThis, 'fetch')`, so tests never call NewsAPI, and deletes the 7 KV keys in `beforeEach` so each test starts with an empty cache (the Vitest plugin provides a local `NEWS_CACHE`). It also spies on `console.error`, which silences the Worker's error logs and lets tests assert on them. The `test` job in `.github/workflows/test.yml` runs `npm run format:check` and `npm test` on every PR and is a required check in the "Protect main" ruleset, so a PR with failing tests or unformatted code can't be merged. Dependabot (`.github/dependabot.yml`) opens weekly grouped update PRs for GitHub Actions and npm.
+
+**Deployment is automatic:** `.github/workflows/deploy.yml` deploys `main` to production (no approval step) after every merge that changes `src/`, `wrangler.jsonc`, `package.json`, `package-lock.json` or `scripts/smoke-test.sh`, then runs `scripts/smoke-test.sh`. So merging such a PR is a production deploy. `.github/workflows/rollback.yml` is a manual rollback (`gh workflow run rollback.yml -f reason=... [-f version_id=...]`); both share the `production` concurrency group and need the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets. The `cf-deploy` skill is for manual deploys, `cf-rollback` for guided rollbacks. A rollback doesn't change `main`: the next deploy brings the bad change back unless it's reverted in a PR.
 
 ## Configuration
 

@@ -1,6 +1,6 @@
 ---
 name: cf-deploy
-description: Deploy the news-api-worker to Cloudflare production from an up-to-date main, after preflight checks and an explicit confirmation, then smoke-test the live Worker.
+description: Manually deploy the news-api-worker to Cloudflare production from an up-to-date main (normally the Deploy GitHub workflow does this on every merge), after preflight checks and an explicit confirmation, then smoke-test the live Worker.
 disable-model-invocation: true
 ---
 
@@ -8,7 +8,9 @@ disable-model-invocation: true
 
 This deploys to **production**. Work from the repo root. Stop at the first failed check, say which one failed and why, and don't deploy.
 
-Flags below were checked against Wrangler 4.171. If `npx wrangler --version` reports a different major version, check the current docs (https://developers.cloudflare.com/workers/wrangler/commands/) before relying on them, as AGENTS.md requires.
+Normally you don't need this skill: the **Deploy** workflow (`.github/workflows/deploy.yml`) deploys `main` after every merge that changes `src/`, `wrangler.jsonc`, the dependencies or the smoke test, then runs `scripts/smoke-test.sh`. Use this skill when that workflow can't run (for example the Cloudflare token expired), or to redeploy from your machine. `gh workflow run deploy.yml` redeploys `main` through GitHub instead.
+
+Flags below were checked against Wrangler 4.176. If `npx wrangler --version` reports a different major version, check the current docs (https://developers.cloudflare.com/workers/wrangler/commands/) before relying on them, as AGENTS.md requires.
 
 ## 1. Preflight
 
@@ -18,6 +20,8 @@ Flags below were checked against Wrangler 4.171. If `npx wrangler --version` rep
    - `git rev-parse HEAD` equals `git rev-parse origin/main`
 
    If `main` is only behind, suggest `git pull --ff-only`. Otherwise tell the user what differs. Only merged, reviewed code gets deployed.
+
+   Also check whether the Deploy workflow already did it: `gh run list --workflow deploy.yml --limit 3`, and whether the live deployment's message (step 2) starts with `git log -1 --format=%h`. If `main`'s commit is already live, say so and ask whether a redeploy is still wanted.
 2. **Logged in.** `npx wrangler whoami --json` must succeed. If it fails, ask the user to run `! npx wrangler login` and stop.
 3. **Secrets.** `npx wrangler secret list --format json` lists secret names only, never their values.
    - `NEWSAPI_KEY` must be present. If it's missing, tell the user to run `! npx wrangler secret put NEWSAPI_KEY`.
@@ -47,23 +51,15 @@ The message ties the Cloudflare version to the git commit. Don't pass `--keep-va
 
 ## 4. Smoke test production
 
-Use the `workers.dev` URL from the deploy output. The README has it: `https://news-api-worker.newsapi-org-proxy.workers.dev`.
+Run `scripts/smoke-test.sh` (it uses the `workers.dev` URL from the README by default; pass another URL as the first argument). It checks:
 
-1. `curl -si -X OPTIONS -H 'Origin: https://main--site--org.aem.live' <url>`: expect `204` and `Access-Control-Allow-Origin` echoing that origin. This makes no NewsAPI call. Without an allowed `Origin` header the Worker sends no CORS headers, by design.
-2. One `curl -si "<url>?category=technology"`: expect `200` JSON and `X-News-Cache: HIT` (read from KV), or `MISS` if the category had never been stored (this spends one NewsAPI call and stores it). Run it only once. `STALE` means the entry is older than 6 hours, so the scheduled refreshes are failing: check the Worker's `Refresh failed` log lines.
+1. OPTIONS from `https://main--site--org.aem.live`: `204` with that origin echoed. No NewsAPI call.
+2. One `?category=technology` request: `200` JSON with articles, and `X-News-Cache: HIT` (read from KV) or `MISS` (the category had never been stored; this spends one NewsAPI call). `STALE` is printed as a warning: the entry is older than 6 hours, so the scheduled refreshes are failing; check the Worker's `Refresh failed` log lines. An empty `200` passes only if the kill switch is off in `wrangler.jsonc`.
 
-Show only status lines, `X-News-Cache`, and `articles.length` / `totalResults`.
-
-How to read the results:
-- An empty-body `200` means the kill switch is off. That's expected if step 1.4 said so, and a failure otherwise.
-- A `502` means the upstream call failed. The response body is generic: the reason is in the Worker's `NewsAPI fetch failed` log line (Cloudflare dashboard, Workers, `news-api-worker`, Observability). Don't retry the request to find out: each retry spends another NewsAPI call.
+Run it once and report its `OK` / `::warning::` / `::error::` lines. A `502` means the upstream call failed: the reason is in the Worker's `NewsAPI fetch failed` log line (Cloudflare dashboard, Workers, `news-api-worker`, Observability). Don't retry to find out: each retry spends another NewsAPI call.
 
 ## 5. Report, and roll back if needed
 
 Report the commit, the version id, the URL and the result of each check.
 
-If a smoke test failed, offer to roll back to the previous version (the one shown in step 2). Ask for a yes first, then run:
-```bash
-npx wrangler rollback <previous-version-id> -m "Rollback: smoke test failed for <commit>" -y
-```
-Never roll back without the user's explicit yes.
+If a smoke test failed, offer to roll back to the previous version (the one shown in step 2) and follow the `cf-rollback` skill, which asks for an explicit yes, rolls back, verifies and explains how to make the fix permanent. Never roll back without the user's explicit yes.
