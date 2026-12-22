@@ -160,7 +160,7 @@ describe('upstream request', () => {
 		expect(`${url.origin}${url.pathname}`).toBe(env.NEWSAPI_URL);
 		expect(url.searchParams.get('country')).toBe('us');
 		expect(url.searchParams.get('category')).toBe('technology');
-		expect(url.searchParams.get('pageSize')).toBe('60');
+		expect(url.searchParams.get('pageSize')).toBe('100');
 		expect(url.searchParams.has('q')).toBe(false);
 		const init = fetchSpy.mock.calls[0][1];
 		expect(init.headers['X-Api-Key']).toBe('test-key');
