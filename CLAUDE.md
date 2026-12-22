@@ -10,7 +10,7 @@ A single-file Cloudflare Worker (`src/index.js`, plain JS, no build step) that p
 
 ## Git workflow
 
-Never commit or push to `main`, and never use `--no-verify`. Create a branch and open a PR. The git hooks in `.githooks` (enabled by `npm install` through the `prepare` script) block commits and pushes to `main` locally, and the "Protect main" ruleset rejects them on GitHub.
+Never commit or push to `main`, and never use `--no-verify`. Create a branch and open a PR. The git hooks in `.githooks` (enabled by `npm install` through the `prepare` script) block commits and pushes to `main` locally, and the "Protect main" ruleset rejects them on GitHub. For Claude Code, a PreToolUse hook (`.claude/hooks/protect-main.sh`, registered in `.claude/settings.json`) also blocks Bash commands that commit or push to `main` or use `--no-verify` (or `git commit -n`).
 
 ## Commands
 
